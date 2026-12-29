@@ -59,6 +59,11 @@ def candidate(base, web, out):
 def copy_sources(base, target, backend):
     skip = {'.git','.venv','venv','__pycache__','.next','.cache','media','private_driver_documents',
             'logs','staticfiles','coverage','.ssh','.aws','.npmrc','.netrc','credentials','secrets'}
+    # Never dereference a link on the host. Recreate local dependency
+    # links only when the destination already exists in the fresh copy.
+    area = 'backend' if backend else 'web'
+    links = []
+    excluded = []
     def ignore(folder, names):
         rel = Path(folder).relative_to(base)
         omit = set()
@@ -68,14 +73,50 @@ def copy_sources(base, target, backend):
                     or 'firebase-adminsdk' in name.lower() or 'service-account' in name.lower()):
                 omit.add(name)
             elif path.is_symlink():
-                if 'node_modules' not in rel.parts or not path.resolve(strict=True).is_relative_to((base/'node_modules').resolve()):
-                    raise ValueError('external link')
-                if path.readlink().is_absolute():
-                    raise ValueError('absolute link')
+                omit.add(name)
+                if not backend and rel.parts[:1] == ('node_modules',):
+                    links.append((rel/name, path.readlink()))
+                else:
+                    excluded.append(('source', rel/name))
+            elif not path.is_dir() and not path.is_file():
+                omit.add(name)
+                excluded.append(('special', rel/name))
             elif backend and not path.is_dir() and path.suffix != '.py':
                 omit.add(name)
         return omit
     shutil.copytree(base, target, symlinks=True, ignore=ignore, copy_function=shutil.copy)
+    deps = target/'node_modules'
+    restored = 0
+    for rel, raw in links:
+        # Reject traversal above the dependency root even if it comes back.
+        if raw.is_absolute():
+            if not raw.is_relative_to(base/'node_modules'):
+                excluded.append(('external', rel))
+                continue
+            parts = []
+            tokens = raw.relative_to(base/'node_modules').parts
+        else:
+            parts = list(rel.parent.parts[1:])
+            tokens = raw.parts
+        for part in tokens:
+            if part == '..':
+                if not parts:
+                    break
+                parts.pop()
+            else:
+                parts.append(part)
+        else:
+            dest = deps.joinpath(*parts)
+            if parts and dest.is_file() and not dest.is_symlink():
+                (target/rel).symlink_to(os.path.relpath(dest, (target/rel).parent))
+                restored += 1
+                continue
+        excluded.append(('unavailable', rel))
+    print('COPY',area,'internal_links',restored,'omitted',len(excluded),flush=True)
+    if excluded:
+        for reason, rel in excluded[:6]:
+            print('OMITTED',area,reason,digest(str(rel).encode())[:12],flush=True)
+    return len(excluded)
 
 
 def overlay(out, work, files, fetcher=fetch):
@@ -122,6 +163,10 @@ def inside(py):
             result = subprocess.run(args, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
         data = Path('/work/'+label+'.log').read_text(errors='replace')
         if result.returncode:
+            markers = ('permission denied','no such file','cannot find module','module not found',
+                       'failed to fetch','getaddrinfo','network is unreachable','type error',
+                       'connection refused','not available','could not open','out of memory')
+            print('DIAGNOSTICS',label,[k for k in markers if k in data.lower()],flush=True)
             failures.append(label)
             print('FAIL', label, sorted(set(re.findall(r'\b[A-Za-z]+(?:Error|Exception)\b', data)))[:6], flush=True)
             return False
@@ -179,8 +224,10 @@ def main():
     jail.chmod(0o755)
     work = jail/'work'
     work.mkdir()
-    copy_sources(base,work/'backend',True)
-    copy_sources(web,work/'web',False)
+    phase = 'backend copy'
+    omitted = copy_sources(base,work/'backend',True)
+    phase = 'website copy'
+    omitted += copy_sources(web,work/'web',False)
     phase = 'test files and overlay'
     overlay(out,work,files)
     (work/'.isolated').touch()
@@ -223,7 +270,7 @@ def main():
     result = subprocess.run(args+['--property='+p for p in props]+[
         '/usr/bin/env','-i','/usr/bin/python3','-IB','/stage.py','--inside',str(venv/'bin/python')],stdin=subprocess.DEVNULL)
     require(result.returncode==0, 'sandbox exit '+str(result.returncode))
-    print('STAGING_ONLY_COMPLETE')
+    print('STAGING_CHECKS_DONE_REVIEW_OMISSIONS' if omitted else 'STAGING_ONLY_COMPLETE')
 
 
 if __name__ == '__main__':
@@ -233,5 +280,6 @@ if __name__ == '__main__':
         else:
             main()
     except Exception as exc:
-        print('STOP',phase,type(exc).__name__,getattr(exc,'errno',None),flush=True)
+        print('STOP',phase,type(exc).__name__,getattr(exc,'errno',None),
+              'line',__import__('traceback').extract_tb(exc.__traceback__)[-1].lineno,flush=True)
         raise SystemExit(1)
