@@ -324,6 +324,11 @@ class DeleteAccountView(EMADBaseView):
             return create_exception_error_response(e, locale, message)
 
 
+from apps.accounts.driver_session import driver_eligible, issue_driver_refresh
+from django.db import transaction
+from rest_framework_simplejwt.exceptions import TokenError
+
+
 class TokenRefreshView(EMADBaseView):
     """
     Refresh JWT access token using refresh token
@@ -358,16 +363,15 @@ class TokenRefreshView(EMADBaseView):
             if not user.is_active:
                 raise ValidationError({"error": _("User account is inactive.")})
             
-            # Blacklist the old refresh token (rotation for security)
-            try:
-                refresh.blacklist()
-            except Exception:
-                # Token might already be blacklisted or error during blacklisting
-                # Continue anyway - the token is still validated above
-                pass
-            
-            # Generate new tokens for the user
-            new_refresh = RefreshToken.for_user(user)
+            driver_app = refresh.get("act_driver_app") is True
+            if driver_app and not driver_eligible(user):
+                raise AuthenticationFailed("Driver session unavailable.")
+            with transaction.atomic():
+                _, created = refresh.blacklist()
+                if not created:
+                    raise AuthenticationFailed("Session already renewed.")
+                new_refresh = (issue_driver_refresh(user) if driver_app
+                               else RefreshToken.for_user(user))
             
             return Response({
                 'access_token': str(new_refresh.access_token),
@@ -384,12 +388,8 @@ class TokenRefreshView(EMADBaseView):
                 }
             }, status=status.HTTP_200_OK)
             
-        except ValidationError:
-            # Re-raise validation errors as-is
-            raise
-        except Exception as e:
-            # Catch any other errors (invalid token, expired, etc.)
-            raise ValidationError({"error": _("Invalid or expired refresh token. Please login again.")})
+        except TokenError:
+            raise AuthenticationFailed(_("Invalid or expired refresh token. Please login again."))
 
 
 

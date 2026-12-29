@@ -209,7 +209,25 @@ class JourneyReportTests(TestCase):
         self.assertEqual(report["pickup_address"], "Synthetic airport pickup")
         self.assertEqual(report["dropoff_address"], "Synthetic city drop-off")
         self.assertEqual(report["vehicle_class"]["name_en"], "Comfort Class")
-        self.assertEqual(report["booked_fare"], {"amount": "80.00", "currency": "GBP"})
+        self.assertNotIn("booked_fare", report)
+        data = response.data["data"]
+        self.assertEqual(data["driver_earnings"], "64.00")
+        self.assertFalse({"cost", "booking_details", "driver_commission_percentage",
+                          "base_trip_cost", "stripe_payment_intent", "refund_amount",
+                          "booking_confirmation_pdf"}.intersection(data))
+        self.assertEqual(TripSerializer(self.trip).data["cost"], "80.00")
+
+    def test_offer_contains_only_estimated_driver_share(self):
+        from apps.trips.serializers.trip import TripWithStopPointBasicSerializer
+        self.driver.driver_commission_percentage = Decimal("75.00")
+        self.trip.status = "pending"
+        self.trip.base_driver = None
+        data = TripWithStopPointBasicSerializer(self.trip, context={
+            "for_driver": True, "base_driver": self.driver,
+        }).data
+        self.assertEqual(data["driver_earnings"], "60.00")
+        self.assertFalse({"cost", "driver_commission_percentage", "booking_details",
+                          "base_trip_cost", "booking_confirmation_token"}.intersection(data))
 
     def test_report_uses_persisted_driver_net_not_current_commission_estimate(self):
         self.set_trip(status="completed")
@@ -306,3 +324,22 @@ class JourneyReportTests(TestCase):
         }, partial=True)
         self.assertTrue(serializer.is_valid(), serializer.errors)
         self.assertEqual(serializer.validated_data, {})
+
+    def test_only_verified_driver_app_gets_longer_refresh_window(self):
+        from apps.accounts.driver_session import issue_driver_refresh
+        from rest_framework_simplejwt.tokens import RefreshToken
+        token = issue_driver_refresh(self.driver_user)
+        self.assertTrue(token.get("act_driver_app"))
+        self.assertEqual(token["exp"] - token["iat"], 7 * 86400)
+        self.assertEqual(token.access_token.lifetime, AccessToken.lifetime)
+        token.blacklist()
+        from rest_framework_simplejwt.exceptions import TokenError
+        with self.assertRaises(TokenError):
+            RefreshToken(str(token))
+        for user in (self.user("ordinary", "passenger"), self.other_driver_user):
+            user.is_admin_verified = False
+            ordinary = issue_driver_refresh(user)
+            self.assertIsNone(ordinary.get("act_driver_app"))
+            self.assertEqual(ordinary.lifetime, RefreshToken.lifetime)
+        self.driver_user.is_staff = True
+        self.assertIsNone(issue_driver_refresh(self.driver_user).get("act_driver_app"))
