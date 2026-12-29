@@ -10,13 +10,14 @@ interface Location {
 }
 
 export type TrackingStatus =
-  | "connecting" | "waiting" | "live" | "stale"
+  | "connecting" | "waiting" | "live" | "approaching" | "stale"
   | "unauthorized" | "ended" | "completed" | "cancelled" | "disconnected" | "unavailable"
 
 export function trackingStatusText(status: TrackingStatus, locale = "en") {
   const text = {
     connecting: ["Connecting to trip tracking…", "جارٍ الاتصال بتتبع الرحلة…"],
     waiting: ["Waiting for a fresh driver location…", "في انتظار موقع حديث للسائق…"],
+    approaching: ["Your driver is within half a mile of pickup.", "السائق على بُعد نصف ميل أو أقل من نقطة الالتقاء."],
     live: ["Live driver location", "موقع السائق المباشر"],
     stale: ["Driver location is out of date. Waiting for an update…", "موقع السائق قديم. في انتظار تحديث…"],
     unauthorized: ["Tracking access was not authorised. Sign in again to the account for this trip.", "لم يُصرّح بالوصول إلى التتبع. سجّل الدخول مجددًا بالحساب المرتبط بهذه الرحلة."],
@@ -131,7 +132,7 @@ export function useTripTracking(tripId: string, token?: string) {
           lng,
           heading: typeof heading === "number" && Number.isFinite(heading) ? heading : null,
         })
-        setStatus("live")
+        setStatus(data.location.approaching === true ? "approaching" : "live")
         freshnessTimer = setTimeout(() => {
           if (disposed || stopped) return
           clearLocation()
