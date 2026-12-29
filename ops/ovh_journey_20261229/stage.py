@@ -37,18 +37,26 @@ def fetch(path, sha):
     return data
 
 
-def candidate(base, web, out):
+def candidate(base, web, out, backend_only=False):
     code = fetch(OPS+'prepare.py', '66f2fb63f82eacbbc28921e7c256aeafc01fcc547d403a8102ec1ef6a650a6af')
     manifest = fetch(OPS+'files.json', '2fbc7c3f6063fefe9c26f22962299ce8f42a376666ce85e03b8b6dcd0680efae')
     (out/'files.json').write_bytes(manifest)
     namespace = {'__file__': str(out/'prepare.py'), '__name__': 'offline'}
     exec(compile(code, 'prepare.py', 'exec'), namespace)
     files = json.loads(manifest)
+    if backend_only:
+        files = {k:v for k,v in files.items() if k.startswith('backend/')}
+        require(len(files) == 12, 'backend manifest')
+        for k, (before, _) in files.items():
+            namespace['read_file'](base, Path(k).relative_to('backend'), before)
     for name, (_, sha) in files.items():
         area, path = name.split('/', 1)
         dest = out/name
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(fetch(PINS[area]+path, sha))
+    if backend_only:
+        print('BACKEND_BASELINE_AND_CANDIDATE_OK files=12',flush=True)
+        return files
     archive = out/'journey.tar'
     namespace['prepare'](base, web, out/'backend', out/'web', archive)
     require(digest(archive.read_bytes()) == ARCHIVE, 'archive mismatch')
@@ -141,9 +149,11 @@ def copy_sources(base, target, backend, modules=None):
     return len(excluded)
 
 
-def overlay(out, work, files, fetcher=fetch):
+def overlay(out, work, files, fetcher=fetch, backend_only=False):
     for name in list(files) + list(TESTS):
         area, path = name.split('/', 1)
+        if backend_only and area != 'backend':
+            continue
         dest = work/name
         if name in files:
             before, after = files[name]
@@ -164,7 +174,37 @@ def verify_network(host_namespace):
     print('PRIVATE_LOOPBACK_VERIFIED',flush=True)
 
 
-def inside(py, host_namespace):
+def stage_python(venv, target, version='3.11'):
+    # Trusted installed packages only. Never execute the source interpreter
+    # as root or grant the sandbox membership in any live service group.
+    site = Path('lib') / ('python'+version) / 'site-packages'
+    packages = (venv/site).resolve(strict=True)
+    require(packages.is_relative_to(venv) and packages != venv, 'package location')
+    require((packages/'django/__init__.py').is_file(), 'Django package missing')
+    target.mkdir()
+    omitted = []
+    def exclude(folder, names):
+        skip = set()
+        for name in names:
+            path = Path(folder)/name
+            if name == '__pycache__' or name.startswith('.env') or name.endswith(('.pyc','.key','.p12','.pfx')):
+                skip.add(name)
+            elif path.is_symlink() or not (path.is_dir() or path.is_file()):
+                omitted.append(name)
+                skip.add(name)
+        return skip
+    shutil.copytree(packages,target/site,ignore=exclude,copy_function=shutil.copy,symlinks=True)
+    (target/'bin').mkdir()
+    (target/'pyvenv.cfg').write_text('home = /usr/bin\ninclude-system-site-packages = false\n')
+    for path in [target,*target.rglob('*')]:
+        require(not path.is_symlink(), 'unexpected package link')
+        path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o111 else 0o644)
+    (target/'bin/python').symlink_to('/usr/bin/python'+version)
+    print('PRIVATE_PYTHON_COPY omitted',len(omitted),flush=True)
+    return len(omitted)
+
+
+def inside(py, host_namespace, backend_only=False):
     global phase
     phase = 'sandbox checks'
     # All paths below are within the disconnected temporary root.
@@ -197,10 +237,20 @@ def inside(py, host_namespace):
         with open('/work/'+label+'.log','w') as log:
             result = subprocess.run(args, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
         data = Path('/work/'+label+'.log').read_text(errors='replace')
+        if label == 'journey' and not re.search(r'Ran 44 tests\b',data):
+            failures.append('journey_count')
+            print('UNEXPECTED_TEST_COUNT',re.findall(r'Ran [0-9]+ tests',data),flush=True)
         if result.returncode:
             markers = ('permission denied','no such file','cannot find module','module not found',
                        'failed to fetch','getaddrinfo','network is unreachable','type error',
                        'connection refused','not available','could not open','out of memory')
+            for module in sorted(set(re.findall(r"No module named '([a-zA-Z0-9_.]+)'",data)))[:5]:
+                print('MISSING_IMPORT',module,flush=True)
+            for category in ('ImproperlyConfigured','PermissionError','ModuleNotFoundError','OperationalError',
+                             'UndefinedTable','InconsistentMigrationHistory','GDALException','AssertionError',
+                             'ImportError','SyntaxError','AttributeError','FieldError','SystemCheckError'):
+                if category in data:
+                    print('ERROR_TYPE',category,flush=True)
             print('DIAGNOSTICS',label,[k for k in markers if k in data.lower()],flush=True)
             failures.append(label)
             print('FAIL', label, sorted(set(re.findall(r'\b[A-Za-z]+(?:Error|Exception)\b', data)))[:6], flush=True)
@@ -209,7 +259,13 @@ def inside(py, host_namespace):
         return True
 
     phase = 'isolated tests'
-    run('node_version',['/node','-e','if(process.version!=="v24.24.0")process.exit(1)'])
+    check = ("import sys, django; "
+             "assert sys.version_info[:2]==(3,11) and sys.prefix=='/runtime'; "
+             "assert django.__file__.startswith('/runtime/') and django.get_version()=='4.2.30'; "
+             "import rest_framework, channels; from django.contrib.gis import gdal, geos")
+    require(run('python_imports',[py,'-IB','-c',check]),'private Python preflight')
+    if not backend_only:
+        run('node_version',['/node','-e','if(process.version!=="v24.24.0")process.exit(1)'])
     manage = [py, 'manage.py']
     if run('initdb',[pg+'initdb','-D','/work/db','-U','act','-A','trust','--no-locale','-E','UTF8']) and run(
         'postgres',[pg+'pg_ctl','-D','/work/db','-l','/work/postgres-server.log','-o','-k /tmp -h 127.0.0.1 -p 5432','-w','start']):
@@ -226,6 +282,10 @@ def inside(py, host_namespace):
                 run('journey',manage+['test','apps.trips.tests.test_journey_report','apps.trips.tests.test_tracking_access','--noinput'])
         finally:
             run('stopdb',[pg+'pg_ctl','-D','/work/db','-m','fast','-w','stop'])
+    if backend_only:
+        require(not failures, ','.join(failures))
+        print('ISOLATED_BACKEND_CHECKS_PASSED', flush=True)
+        return
     for label, args in [('urls',['--test','tests/tracking-environment/url.test.mjs']),
                         ('effects',['tests/tracking-environment/effects.cjs']),
                         ('build',['node_modules/next/dist/bin/next','build'])]:
@@ -239,22 +299,29 @@ def inside(py, host_namespace):
 def main():
     global phase
     os.umask(0o077)
-    host, b, w, runtime, node = sys.argv[1:]
+    backend_only = sys.argv[1:2] == ['--backend-only']
+    if backend_only:
+        _, host, b, runtime = sys.argv[1:]
+        web = node = None
+    else:
+        host, b, w, runtime, executable = sys.argv[1:]
+        web, node = Path(w), Path(executable)
     require(os.getuid() == 0 and host == socket.gethostname(), 'host or account')
-    base, web, venv, node = map(Path, (b,w,runtime,node))
-    for p in (base,web,venv,node):
+    base, venv = Path(b), Path(runtime)
+    for p in filter(None,(base,web,venv,node)):
         require(p.resolve(strict=True) == p and str(p).startswith('/srv/act/') and re.fullmatch(r'[a-zA-Z0-9/_.-]+',str(p)), 'paths')
     require(shutil.disk_usage('/var/tmp').free > 12*1024**3, 'space')
     require(not list((base/'apps/trips/migrations').glob('00[1-9][0-9]*.py')), 'migration drift')
-    for name, pin in [('package.json','7046f06e624c'),('package-lock.json','0890381eaa4f'),('next.config.ts','f46be3441e83')]:
-        data = (web/name).read_bytes()
-        require(hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest().startswith(pin),'website drift')
-    modules = dependency_root(web, Path('/srv/act/website'))
-    print('DEPENDENCIES_VERIFIED',flush=True)
+    if not backend_only:
+        for name, pin in [('package.json','7046f06e624c'),('package-lock.json','0890381eaa4f'),('next.config.ts','f46be3441e83')]:
+            data = (web/name).read_bytes()
+            require(hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest().startswith(pin),'website drift')
+        modules = dependency_root(web, Path('/srv/act/website'))
+        print('DEPENDENCIES_VERIFIED',flush=True)
     out = Path(tempfile.mkdtemp(prefix='act-review-',dir='/var/tmp'))
     print('PRIVATE_REVIEW',out,flush=True)
     phase = 'download and verify'
-    files = candidate(base,web,out)
+    files = candidate(base,web,out,backend_only)
     phase = 'isolated copy'
     jail = out/'root'
     jail.mkdir(mode=0o755)
@@ -263,12 +330,13 @@ def main():
     work.mkdir()
     phase = 'backend copy'
     omitted = copy_sources(base,work/'backend',True)
-    phase = 'website copy'
-    omitted += copy_sources(web,work/'web',False,modules)
-    dependency_root(work/'web',work/'web')
-    print('DEPENDENCY_COPY_VERIFIED',flush=True)
+    if not backend_only:
+        phase = 'website copy'
+        omitted += copy_sources(web,work/'web',False,modules)
+        dependency_root(work/'web',work/'web')
+        print('DEPENDENCY_COPY_VERIFIED',flush=True)
     phase = 'test files and overlay'
-    overlay(out,work,files)
+    overlay(out,work,files,backend_only=backend_only)
     (work/'.isolated').touch()
     for name in ('tmp','run','etc','usr','dev','proc','sys'):
         (jail/name).mkdir()
@@ -284,25 +352,22 @@ def main():
     (jail/'etc/group').write_text('nogroup:x:65534:\n')
     for name in ('passwd','group'):
         (jail/'etc'/name).chmod(0o644)
-    shutil.copyfile(node,jail/'node')
-    (jail/'node').chmod(0o755)
-    (jail/'tools').mkdir()
-    (jail/'tools').chmod(0o755)
-    (jail/'tools/node').symlink_to('../node')
+    if not backend_only:
+        shutil.copyfile(node,jail/'node')
+        (jail/'node').chmod(0o755)
+        (jail/'tools').mkdir()
+        (jail/'tools').chmod(0o755)
+        (jail/'tools/node').symlink_to('../node')
     shutil.copyfile(__file__,jail/'stage.py')
     (jail/'stage.py').chmod(0o644)
-    (jail/str(venv)[1:]).mkdir(parents=True)
-    (jail/str(venv)[1:]).chmod(0o755)
-    for parent in (jail/str(venv)[1:]).parents:
-        if parent == jail:
-            break
-        parent.chmod(0o755)
+    phase = 'private runtime copy'
+    omitted += stage_python(venv,jail/'runtime')
     for p in [work,*work.rglob('*')]:
         if not p.is_symlink():
             os.chown(p,65534,65534)
             p.chmod(0o700 if p.is_dir() or p.stat().st_mode & 0o111 else 0o600)
     phase = 'systemd sandbox'
-    props = ['RootDirectory='+str(jail),'BindReadOnlyPaths=/usr '+str(venv),
+    props = ['RootDirectory='+str(jail),'BindReadOnlyPaths=/usr',
              'User=nobody','Group=nogroup','PrivateNetwork=yes','PrivateDevices=yes',
              'MountAPIVFS=yes','ProtectProc=invisible','NoNewPrivileges=yes','CapabilityBoundingSet=',
              'RestrictNamespaces=yes','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
@@ -310,7 +375,8 @@ def main():
              'WorkingDirectory=/work','UMask=0077','Nice=15']
     args = ['systemd-run','--wait','--pipe','--collect','--quiet']
     result = subprocess.run(args+['--property='+p for p in props]+[
-        '/usr/bin/env','-i','/usr/bin/python3','-IB','/stage.py','--inside',str(venv/'bin/python'),os.readlink('/proc/self/ns/net')],stdin=subprocess.DEVNULL)
+        '/usr/bin/env','-i','/usr/bin/python3','-IB','/stage.py','--inside','/runtime/bin/python',os.readlink('/proc/self/ns/net'),
+        'backend' if backend_only else 'full'],stdin=subprocess.DEVNULL)
     require(result.returncode==0, 'sandbox exit '+str(result.returncode))
     print('STAGING_CHECKS_DONE_REVIEW_OMISSIONS' if omitted else 'STAGING_ONLY_COMPLETE')
 
@@ -318,7 +384,7 @@ def main():
 if __name__ == '__main__':
     try:
         if sys.argv[1:2] == ['--inside']:
-            inside(sys.argv[2],sys.argv[3])
+            inside(sys.argv[2],sys.argv[3],sys.argv[4]=='backend')
         else:
             main()
     except Exception as exc:
