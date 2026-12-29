@@ -204,6 +204,53 @@ def stage_python(venv, target, version='3.11'):
     return len(omitted)
 
 
+# Debian routes these GDAL dependencies through /etc/alternatives. Only
+# reconstruct the two validated library links, never mount the host's /etc.
+MATH_LIBS = ('libblas.so.3', 'liblapack.so.3')
+
+
+def missing_sonames(data):
+    return sorted(set(re.findall(
+        r'\b(lib[A-Za-z0-9_+.-]{1,80}\.so(?:\.\d+)*): cannot open shared object file: No such file or directory',
+        data)))
+
+
+def check_previous(review):
+    require(re.fullmatch(r'/var/tmp/act-review-[a-z0-9_]{8}',str(review))
+            and review.resolve(strict=True) == review and review.stat().st_uid == 0
+            and review.stat().st_mode & 0o077 == 0, 'invalid review directory')
+    log = review/'root/work/python_imports.log'
+    require(log.resolve(strict=True) == log and log.is_file()
+            and log.stat().st_size < 512000, 'previous preflight log unavailable')
+    data = log.read_text(errors='replace')
+    missing = missing_sonames(data)
+    print('PREVIOUS_MISSING_LIBRARY', missing or 'unidentified', flush=True)
+    require(len(missing)==1 and missing[0] in MATH_LIBS, 'different import failure, no retry')
+    return missing[0]
+
+
+def stage_math_links(jail, usr_lib=Path('/usr/lib'), alternatives=Path('/etc/alternatives')):
+    import sysconfig
+    arch = sysconfig.get_config_var('MULTIARCH')
+    require(arch and re.fullmatch(r'[a-zA-Z0-9_-]+',arch), 'unknown architecture')
+    output = jail/'etc/alternatives'
+    output.mkdir()
+    output.chmod(0o755)
+    installed = []
+    for name in MATH_LIBS:
+        entry = usr_lib/arch/name
+        link = alternatives/(name+'-'+arch)
+        if not entry.is_symlink() or entry.readlink() != link:
+            continue
+        resolved = link.resolve(strict=True)
+        require(resolved.is_relative_to(usr_lib/arch) and resolved.is_file(),
+                'unexpected system library location')
+        (output/link.name).symlink_to(resolved)
+        installed.append(name)
+    print('STAGED_LIBRARY_LINKS',installed,flush=True)
+    return installed
+
+
 def inside(py, host_namespace, backend_only=False):
     global phase
     phase = 'sandbox checks'
@@ -241,6 +288,8 @@ def inside(py, host_namespace, backend_only=False):
             failures.append('journey_count')
             print('UNEXPECTED_TEST_COUNT',re.findall(r'Ran [0-9]+ tests',data),flush=True)
         if result.returncode:
+            for soname in missing_sonames(data)[:5]:
+                print('MISSING_LIBRARY',soname,flush=True)
             markers = ('permission denied','no such file','cannot find module','module not found',
                        'failed to fetch','getaddrinfo','network is unreachable','type error',
                        'connection refused','not available','could not open','out of memory')
@@ -259,6 +308,10 @@ def inside(py, host_namespace, backend_only=False):
         return True
 
     phase = 'isolated tests'
+    native = ("import ctypes, ctypes.util; "
+              "names = [ctypes.util.find_library(n) for n in ('gdal','geos_c')]; "
+              "assert all(names); [ctypes.CDLL(n) for n in names]")
+    require(run('gis_libraries',[py,'-IB','-c',native]),'GIS library preflight')
     check = ("import sys, django; "
              "assert sys.version_info[:2]==(3,11) and sys.prefix=='/runtime'; "
              "assert django.__file__.startswith('/runtime/') and django.get_version()=='4.2.30'; "
@@ -301,12 +354,14 @@ def main():
     os.umask(0o077)
     backend_only = sys.argv[1:2] == ['--backend-only']
     if backend_only:
-        _, host, b, runtime = sys.argv[1:]
+        _, host, b, runtime = sys.argv[1:5]
+        require(len(sys.argv) in (5,6), 'arguments')
         web = node = None
     else:
         host, b, w, runtime, executable = sys.argv[1:]
         web, node = Path(w), Path(executable)
     require(os.getuid() == 0 and host == socket.gethostname(), 'host or account')
+    previous = check_previous(Path(sys.argv[5])) if backend_only and len(sys.argv)==6 else None
     base, venv = Path(b), Path(runtime)
     for p in filter(None,(base,web,venv,node)):
         require(p.resolve(strict=True) == p and str(p).startswith('/srv/act/') and re.fullmatch(r'[a-zA-Z0-9/_.-]+',str(p)), 'paths')
@@ -348,6 +403,9 @@ def main():
         if src.is_file():
             shutil.copyfile(src,jail/'etc'/name)
             (jail/'etc'/name).chmod(0o644)
+    phase = 'native libraries'
+    installed = stage_math_links(jail)
+    require(not previous or previous in installed, 'missing library link not resolved')
     (jail/'etc/passwd').write_text('nobody:x:65534:65534:nobody:/work:/usr/sbin/nologin\n')
     (jail/'etc/group').write_text('nogroup:x:65534:\n')
     for name in ('passwd','group'):
