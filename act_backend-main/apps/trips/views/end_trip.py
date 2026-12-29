@@ -14,7 +14,8 @@ from utils.common.error_handlers import (
     create_error_response,
     get_bilingual_error_message
 )
-from apps.trips.services.trip_tracking import stop_trip_tracking
+from apps.trips.services.trip_tracking import stop_trip_tracking, _get_redis_connection
+from apps.trips.services import proximity
 import logging
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,11 @@ class CompleteTripView(EMADBaseView):
                         raise ValidationError(_("Only active trips can be completed."))
                     if not locked_trip.is_paid:
                         raise ValidationError(_("Trip payment not confirmed. Cannot complete trip."))
+                    if proximity.enabled():
+                        if request.data.get("passenger_exited") is not True:
+                            return Response({"code": "confirm_safe_exit"}, status=400)
+                        if not proximity.verified_exit(locked_trip, _get_redis_connection()):
+                            return Response({"code": "fresh_dropoff_fixes_required"}, status=409)
                     locked_trip.status = "completed"
                     # Preserve any original event time; retries and the legacy
                     # ledger repair path must never manufacture a later time.

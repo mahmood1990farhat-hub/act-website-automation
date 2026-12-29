@@ -388,3 +388,37 @@ class JourneyReportTests(TestCase):
         token = RefreshToken(response.data["refresh_token"])
         self.assertIsNone(token.get("act_driver_app"))
         self.assertEqual(token["exp"] - token["iat"], int(RefreshToken.lifetime.total_seconds()))
+
+    def test_verified_completion_requires_fresh_assigned_fixes_and_safe_exit(self):
+        import json
+        from unittest.mock import Mock
+        from apps.trips.services.proximity import eligible
+        self.set_trip(status="active", started_at=self.started)
+        now = timezone.now().timestamp()
+        target = (self.trip.dropoff_lat, self.trip.dropoff_lng)
+        fixes = [[*target, 5, now-i, now-i] for i in (3, 2, 1)]
+        self.assertTrue(eligible(fixes, target, now))
+        self.assertFalse(eligible(fixes, target, now+11))
+        self.assertFalse(eligible(fixes, target, now, now-1))
+        self.assertFalse(eligible([fixes[0]]*3, target, now))
+        self.assertFalse(eligible(fixes, (target[0]+0.01, target[1]), now))
+        self.assertTrue(eligible(fixes, (target[0]+0.007, target[1]), now))
+        for invalid in (False, 0, 51, None, float("nan")):
+            self.assertFalse(eligible([fixes[0][:2]+[invalid]+fixes[0][3:]] + fixes[1:], target, now))
+        redis = Mock()
+        def post(**body):
+            return self.client.post(self.complete_url, body, format="json")
+        with patch.dict("os.environ", ACT_VERIFIED_PROXIMITY="1"), patch(
+                "apps.trips.views.end_trip._get_redis_connection", return_value=redis):
+            self.assertEqual(post().status_code, 400)
+            redis.get.return_value = None
+            self.assertEqual(post(passenger_exited=True).status_code, 409)
+            record = dict(phase="active", driver_id=self.other_driver.pk, fixes=fixes)
+            redis.get.return_value = json.dumps(record)
+            self.assertEqual(post(passenger_exited=True).status_code, 409)
+            self.assertFalse(DriverEarningLedger.objects.filter(trip=self.trip).exists())
+            record["driver_id"] = self.driver.pk
+            redis.get.return_value = json.dumps(record)
+            self.assertEqual(post(passenger_exited=True).status_code, 200)
+            self.assertEqual(post(passenger_exited=True).status_code, 200)
+            self.assertEqual(DriverEarningLedger.objects.filter(trip=self.trip).count(), 1)

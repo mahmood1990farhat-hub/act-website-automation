@@ -379,3 +379,27 @@ class TripTrackingAccessTests(TransactionTestCase):
         await driver.send_json_to({"type": "location_update", "lat": 0, "lng": 0})
         self.assertEqual((await driver.receive_json_from())["location"]["lat"], 0)
         self.assertEqual(self.redis.set.call_count, 1)
+
+    @socket_case
+    async def test_approach_held_once_and_private_fixes_not_broadcast(self):
+        import asyncio
+        from apps.trips.models.trip import PickupApproach
+        with patch.dict("os.environ", ACT_VERIFIED_PROXIMITY="1"):
+            driver = await self.connect()
+            await self.authenticate(driver, self.driver_user, "driver")
+            viewer = await self.connect()
+            await self.authenticate(viewer, self.passenger)
+            for i in range(4):
+                await asyncio.sleep(0.5)
+                await driver.send_json_to({"type": "location_update", "lat": 51.47,
+                    "lng": -0.45, "accuracy_m": 6,
+                    "measured_ms": int(timezone.now().timestamp()*1000)})
+                await driver.receive_json_from()
+                message = await viewer.receive_json_from()
+                location = message["location"]
+                self.assertEqual(location.get("approaching", False), i >= 2)
+                self.assertNotIn("fixes", location)
+                self.assertNotIn("completion_ready", location)
+            count = await database_sync_to_async(PickupApproach.objects.filter(
+                trip=self.trip, delivery_status="held").count)()
+            self.assertEqual(count, 1)

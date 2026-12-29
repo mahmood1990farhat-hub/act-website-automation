@@ -3,6 +3,7 @@ import math
 import os
 
 import redis
+from .services import proximity
 from asgiref.sync import sync_to_async
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
@@ -66,6 +67,9 @@ class TripTrackingConsumer(AsyncJsonWebsocketConsumer):
         self.role = None
         self.joined_group = False
         self.stopped = False
+        self.fixes = []
+        self.phase = None
+        self.approach_recorded = False
         await self.accept()
 
     async def disconnect(self, close_code):
@@ -126,6 +130,26 @@ class TripTrackingConsumer(AsyncJsonWebsocketConsumer):
                 # Server receipt time, not a replacement for the mobile GPS-age check.
                 "received_at": timezone.now().isoformat(),
             }
+            if proximity.enabled():
+                phase = details["phase"]
+                if phase != self.phase:
+                    self.phase, self.fixes = phase, []
+                received = parse_datetime(location["received_at"]).timestamp()
+                measured = content.get("measured_ms")
+                accuracy = content.get("accuracy_m")
+                if (details["paid"] and proximity.valid(measured, (received-10)*1000, received*1000)
+                        and proximity.valid(accuracy, 0.01, 50)):
+                    self.fixes = (self.fixes + [[lat, lng, accuracy, measured/1000, received]])[-3:]
+                else:
+                    self.fixes = []
+                nearby = proximity.eligible(self.fixes, details["target"], received, details["start"])
+                if phase == "driver_on_the_way" and nearby:
+                    if not self.approach_recorded:
+                        await database_sync_to_async(proximity.record_approach)(self.trip_id, details["driver_id"])
+                        self.approach_recorded = True
+                    location["approaching"] = True
+                if phase == "active":
+                    location["completion_ready"] = nearby and details["start"] is not None
             await self._set_last_location(location, details["driver_id"])
 
             current = await self._current_access()
@@ -163,7 +187,12 @@ class TripTrackingConsumer(AsyncJsonWebsocketConsumer):
         if driver_id is None or driver_id != details["driver_id"]:
             return
         if _fresh_location(location):
-            await self.send_json({"type": "location", "location": location})
+            public = dict(location)
+            if self.role != "driver" or details["phase"] != "active":
+                public.pop("completion_ready", None)
+            if details["phase"] != "driver_on_the_way":
+                public.pop("approaching", None)
+            await self.send_json({"type": "location", "location": public})
 
     async def _current_access(self):
         if self.stopped or self.role is None:
@@ -214,7 +243,11 @@ class TripTrackingConsumer(AsyncJsonWebsocketConsumer):
                 )
         if not allowed:
             return None
-        return {"driver_id": trip.base_driver_id}
+        active = trip.status == "active"
+        return {"driver_id": trip.base_driver_id, "phase": trip.status, "paid": trip.is_paid,
+                "start": trip.started_at.timestamp() if active and trip.started_at else None,
+                "target": (trip.dropoff_lat, trip.dropoff_lng) if active else
+                          (trip.pickup_lat, trip.pickup_lng)}
 
     async def _clear_authentication(self):
         self.access_token = None
@@ -254,6 +287,8 @@ class TripTrackingConsumer(AsyncJsonWebsocketConsumer):
         conn = _get_redis_connection()
         key = f"trip_tracking:{self.trip_id}"
         cached = {"driver_id": driver_id, "location": location}
+        if proximity.enabled():
+            cached.update(phase=self.phase, fixes=self.fixes)
         await sync_to_async(conn.set)(
             key, json.dumps(cached), ex=LOCATION_MAX_AGE_SECONDS
         )
