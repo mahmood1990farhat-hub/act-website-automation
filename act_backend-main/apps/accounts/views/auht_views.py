@@ -357,17 +357,17 @@ class TokenRefreshView(EMADBaseView):
             try:
                 user = User.objects.get(id=user_id)
             except User.DoesNotExist:
-                raise ValidationError({"error": _("User not found.")})
+                raise AuthenticationFailed(_("User not found."))
             
             # Check if user is active (unless using custom auth rule that allows inactive)
             if not user.is_active:
-                raise ValidationError({"error": _("User account is inactive.")})
+                raise AuthenticationFailed(_("User account is inactive."))
             
             driver_app = refresh.get("act_driver_app") is True
             if driver_app and not driver_eligible(user):
                 raise AuthenticationFailed("Driver session unavailable.")
             with transaction.atomic():
-                _, created = refresh.blacklist()
+                blacklisted, created = refresh.blacklist()
                 if not created:
                     raise AuthenticationFailed("Session already renewed.")
                 new_refresh = (issue_driver_refresh(user) if driver_app

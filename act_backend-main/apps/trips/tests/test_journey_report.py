@@ -357,3 +357,34 @@ class JourneyReportTests(TestCase):
         self.assertEqual(TripComplaint.objects.filter(trip=self.trip).count(), 1)
         self.set_trip(status="completed")
         self.assertEqual(self.client.post(url, data, format="json").status_code, 404)
+
+    def test_driver_app_refresh_rotates_and_rejects_reuse_or_suspension(self):
+        from apps.accounts.driver_session import issue_driver_refresh
+        from rest_framework_simplejwt.tokens import RefreshToken
+        client = APIClient()
+        url = "/api/auth/token/refresh/"
+        original = str(issue_driver_refresh(self.driver_user))
+        def renew(value):
+            return client.post(url, {"refresh_token": value}, format="json")
+        response = renew(original)
+        self.assertEqual(response.status_code, 200)
+        new_value = response.data["refresh_token"]
+        self.assertNotEqual(new_value, original)
+        renewed = RefreshToken(new_value)
+        self.assertTrue(renewed.get("act_driver_app"))
+        self.assertEqual(renewed["exp"] - renewed["iat"], 7 * 86400)
+        self.assertIn(renew(original).status_code, (401, 403))
+        self.driver_user.is_active = False
+        self.driver_user.save(update_fields=["is_active"])
+        self.assertIn(renew(new_value).status_code, (401, 403))
+
+    def test_shared_passenger_refresh_keeps_standard_lifetime(self):
+        from rest_framework_simplejwt.tokens import RefreshToken
+        passenger = self.user("regular-passenger", "passenger")
+        response = APIClient().post("/api/auth/token/refresh/", {
+            "refresh_token": str(RefreshToken.for_user(passenger)),
+        }, format="json")
+        self.assertEqual(response.status_code, 200)
+        token = RefreshToken(response.data["refresh_token"])
+        self.assertIsNone(token.get("act_driver_app"))
+        self.assertEqual(token["exp"] - token["iat"], int(RefreshToken.lifetime.total_seconds()))
