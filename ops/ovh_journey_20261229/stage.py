@@ -310,7 +310,132 @@ def stage_math_links(jail, usr_lib=Path('/usr/lib'), alternatives=Path('/etc/alt
     return installed
 
 
-def inside(py, host_namespace, backend_only=False):
+# Only for the fresh, isolated database created by this script.
+GUARD = """
+import django
+django.setup()
+from django.db import connection
+from django.db.migrations.recorder import MigrationRecorder
+from apps.trips.models import Trip
+from apps.earnings.models import DriverEarningLedger
+from decimal import Decimal
+with connection.cursor() as c:
+    c.execute("SELECT current_database(), current_setting('data_directory')")
+    assert c.fetchone() == ('act_tracking_test','/work/db')
+applied = MigrationRecorder(connection).applied_migrations()
+assert ('trips','0009_journey_timestamps') in applied
+"""
+
+SEED = """
+assert ('trips','0010_pickup_approach') not in applied
+from apps.trips.tests.test_journey_report import JourneyReportTests
+from datetime import timedelta
+assert not Trip.objects.exists()
+case = JourneyReportTests()
+case.setUp()
+try:
+    case.set_trip(status='completed', started_at=case.started,
+                  completed_at=case.started+timedelta(seconds=302,microseconds=554932))
+    case.add_earning()
+finally:
+    case.doCleanups()
+"""
+
+READ = """
+assert ('trips','0010_pickup_approach') in applied
+trip = Trip.objects.get()
+assert trip.is_paid and trip.status=='completed' and trip.cost==Decimal('80.00')
+assert int((trip.completed_at-trip.started_at).total_seconds())==302
+ledger = DriverEarningLedger.objects.get(trip=trip)
+assert ledger.driver_id==trip.base_driver_id and ledger.net_amount==Decimal('64.00')
+"""
+
+PRIVACY = """
+from apps.trips.tests.test_journey_report import JourneyReportTests
+from apps.trips.serializers.trip import TripWithStopPointSerializer
+from apps.trips.views.driver_trips import DriverTripsListView
+from apps.trips.models.trip import PickupApproach
+from django.conf import settings
+from django.urls import path, clear_url_caches
+from importlib import import_module
+assert not PickupApproach.objects.exists()
+case = JourneyReportTests()
+case.client = case.client_for(trip.base_driver.user)
+case.detail_url = f'/api/driver/trips/{trip.pk}/'
+response, report = case.get_report()
+assert report['actual_duration_seconds']==302
+assert report['driver_earnings']['amount']=='64.00'
+import_module(settings.ROOT_URLCONF).urlpatterns.append(path('api/driver/trips/',DriverTripsListView.as_view()))
+clear_url_caches()
+listing = case.client.get('/api/driver/trips/?status=completed')
+assert listing.status_code==200
+rows = listing.data['data']['trips']
+assert len(rows)==1 and rows[0]['id']==trip.pk
+def private(value):
+    if isinstance(value,dict):
+        for key,item in value.items():
+            assert not any(k in key.lower() for k in ('commission','fare','cost','gross','payment_intent'))
+            private(item)
+    elif isinstance(value,(list,tuple)):
+        for item in value:
+            private(item)
+    elif isinstance(value,str):
+        assert value not in ('80.00','16.00')
+for item in [rows[0],response.data['data']]:
+    assert item['driver_earnings']=='64.00'
+    private(item)
+for role in ['passenger','admin']:
+    data = TripWithStopPointSerializer(trip,context={'account_type':role}).data
+    assert data['cost']=='80.00' and not data.get('driver_earnings')
+from rest_framework.test import APIClient
+from rest_framework_simplejwt.tokens import RefreshToken
+staff = case.user('staff-check','passenger')
+staff.is_staff = True
+staff.save(update_fields=['is_staff'])
+refresh = str(RefreshToken.for_user(staff))
+def renew():
+    return APIClient().post('/api/auth/token/refresh/',{'refresh_token':refresh},format='json')
+renewed = renew()
+assert renewed.status_code==200
+token = RefreshToken(renewed.data['refresh_token'])
+assert token.get('act_driver_app') is None
+assert token['exp']-token['iat']==int(RefreshToken.lifetime.total_seconds())
+assert renew().status_code in (401,403)
+PickupApproach.objects.create(trip=trip)
+"""
+
+ROLLBACK = """
+from django.db import transaction
+with transaction.atomic():
+    assert Trip.objects.filter(pk=trip.pk).update(distance_miles=16)==1
+    assert Trip.objects.get(pk=trip.pk).distance_miles==16
+    transaction.set_rollback(True)
+assert Trip.objects.get(pk=trip.pk).distance_miles==trip.distance_miles
+"""
+
+RESUME = """
+from apps.trips.models.trip import PickupApproach
+assert PickupApproach.objects.get(trip=trip).delivery_status=='held'
+assert trip.distance_miles==15.5
+"""
+
+
+def rehearse(run,py):
+    old, new = '/work/previous','/work/backend'
+    steps = [
+        ('previous_schema',['manage.py','migrate','--noinput','--skip-checks'],old),
+        ('seed_before_upgrade',['-c',GUARD+SEED],new),
+        ('upgrade_with_data',['manage.py','migrate','trips','0010','--noinput'],new),
+        ('role_projections',['-c',GUARD+READ+PRIVACY],new),
+        ('old_code_read_write',['-c',GUARD+READ+ROLLBACK],old),
+        ('candidate_resume',['-c',GUARD+READ+RESUME],new)]
+    for label, args, cwd in steps:
+        if not run(label,[py,'-B',*args],cwd):
+            return False
+    return True
+
+
+def inside(py, host_namespace, backend_only=False, compatibility=False):
     global phase
     phase = 'sandbox checks'
     # All paths below are within the disconnected temporary root.
@@ -390,20 +515,23 @@ def inside(py, host_namespace, backend_only=False):
             if run('createdb',[pg+'createdb','-h','127.0.0.1','-U','act','act_tracking_test']):
                 require(run('postgis_probe',[pg+'psql','-X','-w','-h','127.0.0.1','-U','act',
                     '-d','act_tracking_test','-v','ON_ERROR_STOP=1','-c',PROBE]),'PostGIS probe failed')
-                run('django',manage+['check'])
-                run('models',manage+['makemigrations','trips','--check','--dry-run'])
-                if run('baseline',manage+['migrate','trips','0009','--noinput']) and run('plan',manage+['migrate','trips','0010','--plan']):
-                    plan = Path('/work/plan.log').read_text()
-                    if re.findall(r'^\w+\.\d+\w*', plan, re.M) == ['trips.0010_pickup_approach']:
-                        run('migration',manage+['migrate','trips','0010','--noinput'])
-                    else:
-                        failures.append('unexpected_plan')
-                run('journey',manage+['test','apps.trips.tests.test_journey_report','apps.trips.tests.test_tracking_access','--noinput'])
+                if compatibility:
+                    require(rehearse(run,py),'compatibility rehearsal failed')
+                else:
+                    run('django',manage+['check'])
+                    run('models',manage+['makemigrations','trips','--check','--dry-run'])
+                    if run('baseline',manage+['migrate','trips','0009','--noinput']) and run('plan',manage+['migrate','trips','0010','--plan']):
+                        plan = Path('/work/plan.log').read_text()
+                        if re.findall(r'^\w+\.\d+\w*', plan, re.M) == ['trips.0010_pickup_approach']:
+                            run('migration',manage+['migrate','trips','0010','--noinput'])
+                        else:
+                            failures.append('unexpected_plan')
+                    run('journey',manage+['test','apps.trips.tests.test_journey_report','apps.trips.tests.test_tracking_access','--noinput'])
         finally:
             run('stopdb',[pg+'pg_ctl','-D','/work/db','-m','fast','-w','stop'])
     if backend_only:
         require(not failures, ','.join(failures))
-        print('ISOLATED_BACKEND_CHECKS_PASSED', flush=True)
+        print('COMPATIBILITY_REHEARSAL_PASSED' if compatibility else 'ISOLATED_BACKEND_CHECKS_PASSED', flush=True)
         return
     for label, args in [('urls',['--test','tests/tracking-environment/url.test.mjs']),
                         ('effects',['tests/tracking-environment/effects.cjs']),
@@ -419,7 +547,8 @@ def main():
     global phase
     os.umask(0o077)
     retry = sys.argv[1:2] == ['--postgis-retry']
-    backend_only = retry or sys.argv[1:2] == ['--backend-only']
+    compatibility = sys.argv[1:2] == ['--compatibility']
+    backend_only = compatibility or retry or sys.argv[1:2] == ['--backend-only']
     if backend_only:
         _, host, b, runtime = sys.argv[1:5]
         require(len(sys.argv) in (5,6), 'arguments')
@@ -457,6 +586,9 @@ def main():
     work.mkdir()
     phase = 'backend copy'
     omitted = copy_sources(base,work/'backend',True)
+    if compatibility:
+        require(not omitted,'incomplete previous copy')
+        shutil.copytree(work/'backend',work/'previous')
     if not backend_only:
         phase = 'website copy'
         omitted += copy_sources(web,work/'web',False,modules)
@@ -464,6 +596,10 @@ def main():
         print('DEPENDENCY_COPY_VERIFIED',flush=True)
     phase = 'test files and overlay'
     overlay(out,work,files,backend_only=backend_only)
+    if compatibility:
+        for name in ('tracking_tests.py','journey_report_tests.py'):
+            rel = Path('myProject/settings')/name
+            shutil.copyfile(work/'backend'/rel,work/'previous'/rel)
     (work/'.isolated').touch()
     for name in ('tmp','run','etc','usr','dev','proc','sys'):
         (jail/name).mkdir()
@@ -498,6 +634,7 @@ def main():
         if not p.is_symlink():
             os.chown(p,65534,65534)
             p.chmod(0o700 if p.is_dir() or p.stat().st_mode & 0o111 else 0o600)
+    require(not compatibility or not omitted,'incomplete rehearsal input')
     phase = 'systemd sandbox'
     props = ['RootDirectory='+str(jail),'BindReadOnlyPaths=/usr',
              'User=nobody','Group=nogroup','PrivateNetwork=yes','PrivateDevices=yes',
@@ -508,7 +645,7 @@ def main():
     args = ['systemd-run','--wait','--pipe','--collect','--quiet']
     result = subprocess.run(args+['--property='+p for p in props]+[
         '/usr/bin/env','-i','/usr/bin/python3','-IB','/stage.py','--inside','/runtime/bin/python',os.readlink('/proc/self/ns/net'),
-        'backend' if backend_only else 'full'],stdin=subprocess.DEVNULL)
+        'compatibility' if compatibility else 'backend' if backend_only else 'full'],stdin=subprocess.DEVNULL)
     require(result.returncode==0, 'sandbox exit '+str(result.returncode))
     print('STAGING_CHECKS_DONE_REVIEW_OMISSIONS' if omitted else 'STAGING_ONLY_COMPLETE')
 
@@ -516,7 +653,7 @@ def main():
 if __name__ == '__main__':
     try:
         if sys.argv[1:2] == ['--inside']:
-            inside(sys.argv[2],sys.argv[3],sys.argv[4]=='backend')
+            inside(sys.argv[2],sys.argv[3],sys.argv[4]!='full',sys.argv[4]=='compatibility')
         else:
             main()
     except Exception as exc:
