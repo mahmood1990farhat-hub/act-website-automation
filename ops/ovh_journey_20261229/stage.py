@@ -1,0 +1,237 @@
+"""Debian 12 staging only. Use trusted local source trees. Never activate a release."""
+from pathlib import Path
+import hashlib, json, os, re, shutil, socket, subprocess, sys, tempfile, urllib.request
+
+PINS = {
+    'backend': 'b08ad81745ab4646210c906341e0727dadb830cd/act_backend-main/',
+    'web': '4d0c0b7b50cfcda9dc345ce46244df263484497e/act_website-main/',
+}
+TESTS = {
+    "backend/apps/trips/tests/test_journey_report.py": "e6424389b9edb7211f254a01040941ce8eedf8ab369d2caa6256cb3f08e03054",
+    "backend/apps/trips/tests/test_tracking_access.py": "c7c4fe3fcd905a9068630c2bb27e9731614b2d1244f20ed620f9a0cd29af3ebd",
+    "backend/apps/trips/tests/journey_report_test_urls.py": "a1d76779dce4921e84432d3977f8723c48cbc4f6680f8916ffa28cb0613b4763",
+    "backend/myProject/settings/journey_report_tests.py": "dd8af6d69c2801da15fee60b764dc7c106b8066377045caca2f7c17f4af70ece",
+    "backend/myProject/settings/tracking_tests.py": "e2cf3bd66a7bb92e004d58b50fc7e80fe5dc38d306a19a48ab12aed0d7dfe1ce",
+    "web/tests/tracking-environment/url.test.mjs": "58cdc925c46802bbbc504205016c5529d66ac1b7e2ff457e1c91e21a500d4a59",
+    "web/tests/tracking-environment/effects.cjs": "028e03d1d51cc16c99323a14c018dca431278f4e64e6a0031a802a4a220c211f"
+}
+OPS = '5189941e98555a21b5bfa5e0c057a3c0d6068e46/ops/ovh_journey_20261229/'
+RAW = 'https://raw.githubusercontent.com/mahmood1990farhat-hub/act-website-automation/'
+ARCHIVE = '174b8eed31b1fc72a31ea7d3fce90f25a5c97c820b3e91ffcc75ff7898f914e4'
+phase = 'inputs'
+
+
+def require(ok, detail):
+    if not ok:
+        raise SystemExit('STOP ' + detail)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def fetch(path, sha):
+    with urllib.request.urlopen(RAW + path, timeout=35) as r:
+        data = r.read(2000000)
+    require(digest(data) == sha, 'download mismatch ' + path)
+    return data
+
+
+def candidate(base, web, out):
+    code = fetch(OPS+'prepare.py', '66f2fb63f82eacbbc28921e7c256aeafc01fcc547d403a8102ec1ef6a650a6af')
+    manifest = fetch(OPS+'files.json', '2fbc7c3f6063fefe9c26f22962299ce8f42a376666ce85e03b8b6dcd0680efae')
+    (out/'files.json').write_bytes(manifest)
+    namespace = {'__file__': str(out/'prepare.py'), '__name__': 'offline'}
+    exec(compile(code, 'prepare.py', 'exec'), namespace)
+    files = json.loads(manifest)
+    for name, (_, sha) in files.items():
+        area, path = name.split('/', 1)
+        dest = out/name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(fetch(PINS[area]+path, sha))
+    archive = out/'journey.tar'
+    namespace['prepare'](base, web, out/'backend', out/'web', archive)
+    require(digest(archive.read_bytes()) == ARCHIVE, 'archive mismatch')
+    print('BASELINE_AND_CANDIDATE_OK files=14', flush=True)
+    return files
+
+
+def copy_sources(base, target, backend):
+    skip = {'.git','.venv','venv','__pycache__','.next','.cache','media','private_driver_documents',
+            'logs','staticfiles','coverage','.ssh','.aws','.npmrc','.netrc','credentials','secrets'}
+    def ignore(folder, names):
+        rel = Path(folder).relative_to(base)
+        omit = set()
+        for name in names:
+            path = Path(folder)/name
+            if (name in skip or name.startswith('.env') or name.endswith(('.pem','.key','.p12','.pfx','.sqlite3','.log','.dump','.sql','.pyc'))
+                    or 'firebase-adminsdk' in name.lower() or 'service-account' in name.lower()):
+                omit.add(name)
+            elif path.is_symlink():
+                if 'node_modules' not in rel.parts or not path.resolve(strict=True).is_relative_to((base/'node_modules').resolve()):
+                    raise ValueError('external link')
+                if path.readlink().is_absolute():
+                    raise ValueError('absolute link')
+            elif backend and not path.is_dir() and path.suffix != '.py':
+                omit.add(name)
+        return omit
+    shutil.copytree(base, target, symlinks=True, ignore=ignore, copy_function=shutil.copy)
+
+
+def overlay(out, work, files, fetcher=fetch):
+    for name in list(files) + list(TESTS):
+        area, path = name.split('/', 1)
+        dest = work/name
+        if name in files:
+            before, after = files[name]
+            require((digest(dest.read_bytes()) if dest.exists() else None) == before, 'copy mismatch '+name)
+            data = (out/name).read_bytes()
+        else:
+            after = TESTS[name]
+            data = fetcher(PINS[area]+path, after)
+        require(digest(data) == after, 'staging hash '+name)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+
+
+def inside(py):
+    # All paths below are within the disconnected temporary root.
+    require(os.geteuid() != 0 and Path('/work/.isolated').is_file(), 'isolation')
+    require({name for _, name in socket.if_nameindex()} == {'lo'}, 'network isolation')
+    require(not Path('/run/postgresql').exists(), 'run')
+    pg = '/usr/lib/postgresql/15/bin/'
+    env = dict(PATH='/usr/bin:/bin:'+pg, HOME='/work', LANG='C.UTF-8', LC_ALL='C.UTF-8',
+               PYTHONDONTWRITEBYTECODE='1', NEXT_TELEMETRY_DISABLED='1', CI='1',
+               DJANGO_SETTINGS_MODULE='myProject.settings.journey_report_tests',
+               ACT_TRACKING_ACCESS_TESTS='1', SECRET_KEY=os.urandom(32).hex(), DEBUG='False',
+               DB_NAME='act_tracking_test', DB_USER='act', DB_HOST='127.0.0.1', DB_PORT='5432',
+               DB_PASSWORD='isolated', TWILIO_ACCOUNT_SID='AC'+'0'*32,
+               TWILIO_VERIFY_SERVICE_SID='VA'+'0'*32, TWILIO_AUTH_TOKEN='isolated',
+               GOOGLE_MAPS_API_KEY='isolated', STRIPE_SECRET_KEY='sk_test_isolated',
+               STRIPE_WEBHOOK_SECRET='whsec_isolated', FIREBASE_CREDENTIALS_PATH='tests/missing.json',
+               REDIS_URL='redis://127.0.0.1:1/0', CELERY_BROKER_URL='memory://', EMAIL_HOST='localhost',
+               EMAIL_PORT='1', EMAIL_USE_TLS='False', EMAIL_HOST_USER='ci@example.invalid',
+               EMAIL_HOST_PASSWORD='isolated', ADMIN_EMAIL='admin@example.invalid',
+               APP_BASE_URL='https://api.example.invalid', ACT_PUBLIC_WEBSITE_URL='https://website.example.invalid',
+               ACT_EMAIL_ASSETS_BASE_URL='https://api.example.invalid/static/email-assets', N8N_ENABLED='False')
+    failures = []
+
+    def run(label, args, cwd='/work/backend'):
+        print('RUN', label, flush=True)
+        with open('/work/'+label+'.log','w') as log:
+            result = subprocess.run(args, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
+        data = Path('/work/'+label+'.log').read_text(errors='replace')
+        if result.returncode:
+            failures.append(label)
+            print('FAIL', label, sorted(set(re.findall(r'\b[A-Za-z]+(?:Error|Exception)\b', data)))[:6], flush=True)
+            return False
+        print('PASS',label, re.findall(r'Ran [0-9]+ tests',data),flush=True)
+        return True
+
+    manage = [py, 'manage.py']
+    if run('initdb',[pg+'initdb','-D','/work/db','-U','act','-A','trust','--no-locale','-E','UTF8']) and run(
+        'postgres',[pg+'pg_ctl','-D','/work/db','-l','/work/postgres-server.log','-o','-k /tmp -h 127.0.0.1 -p 5432','-w','start']):
+        try:
+            if run('createdb',[pg+'createdb','-h','127.0.0.1','-U','act','act_tracking_test']):
+                run('django',manage+['check'])
+                run('models',manage+['makemigrations','trips','--check','--dry-run'])
+                if run('baseline',manage+['migrate','trips','0009','--noinput']) and run('plan',manage+['migrate','trips','0010','--plan']):
+                    plan = Path('/work/plan.log').read_text()
+                    if re.findall(r'^\w+\.\d+\w*', plan, re.M) == ['trips.0010_pickup_approach']:
+                        run('migration',manage+['migrate','trips','0010','--noinput'])
+                    else:
+                        failures.append('unexpected_plan')
+                run('journey',manage+['test','apps.trips.tests.test_journey_report','apps.trips.tests.test_tracking_access','--noinput'])
+        finally:
+            run('stopdb',[pg+'pg_ctl','-D','/work/db','-m','fast','-w','stop'])
+    for label, args in [('urls',['--test','tests/tracking-environment/url.test.mjs']),
+                        ('effects',['tests/tracking-environment/effects.cjs']),
+                        ('build',['node_modules/next/dist/bin/next','build'])]:
+        run(label,['/node']+args,'/work/web')
+    if not Path('/work/web/.next/BUILD_ID').is_file():
+        failures.append('build_id')
+    require(not failures, ','.join(failures))
+    print('ISOLATED_CHECKS_PASSED', flush=True)
+
+
+def main():
+    global phase
+    os.umask(0o077)
+    host, b, w, runtime, node = sys.argv[1:]
+    require(os.getuid() == 0 and host == socket.gethostname(), 'host or account')
+    base, web, venv, node = map(Path, (b,w,runtime,node))
+    for p in (base,web,venv,node):
+        require(p.resolve(strict=True) == p and str(p).startswith('/srv/act/') and re.fullmatch(r'[a-zA-Z0-9/_.-]+',str(p)), 'paths')
+    require(shutil.disk_usage('/var/tmp').free > 12*1024**3, 'space')
+    require(not list((base/'apps/trips/migrations').glob('00[1-9][0-9]*.py')), 'migration drift')
+    for name, pin in [('package.json','7046f06e624c'),('package-lock.json','0890381eaa4f'),('next.config.ts','f46be3441e83')]:
+        data = (web/name).read_bytes()
+        require(hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest().startswith(pin),'website drift')
+    for pkg, version in [('next','16.5.2'),('react','19.3.1'),('react-dom','19.3.1'),('typescript','5.8.3')]:
+        require(json.loads((web/'node_modules'/pkg/'package.json').read_bytes())['version']==version,'dependency drift')
+    out = Path(tempfile.mkdtemp(prefix='act-review-',dir='/var/tmp'))
+    print('PRIVATE_REVIEW',out,flush=True)
+    phase = 'download and verify'
+    files = candidate(base,web,out)
+    phase = 'isolated copy'
+    jail = out/'root'
+    jail.mkdir(mode=0o755)
+    jail.chmod(0o755)
+    work = jail/'work'
+    work.mkdir()
+    copy_sources(base,work/'backend',True)
+    copy_sources(web,work/'web',False)
+    phase = 'test files and overlay'
+    overlay(out,work,files)
+    (work/'.isolated').touch()
+    for name in ('tmp','run','etc','usr','dev','proc','sys'):
+        (jail/name).mkdir()
+        (jail/name).chmod(0o1777 if name=='tmp' else 0o755)
+    for name in ('bin','sbin','lib','lib64'):
+        (jail/name).symlink_to('usr/'+name)
+    for name in ('ld.so.cache','nsswitch.conf','hosts','localtime','services'):
+        src = Path('/etc')/name
+        if src.is_file():
+            shutil.copyfile(src,jail/'etc'/name)
+            (jail/'etc'/name).chmod(0o644)
+    (jail/'etc/passwd').write_text('nobody:x:65534:65534:nobody:/work:/usr/sbin/nologin\n')
+    (jail/'etc/group').write_text('nogroup:x:65534:\n')
+    for name in ('passwd','group'):
+        (jail/'etc'/name).chmod(0o644)
+    shutil.copyfile(node,jail/'node')
+    (jail/'node').chmod(0o755)
+    shutil.copyfile(__file__,jail/'stage.py')
+    (jail/'stage.py').chmod(0o644)
+    (jail/str(venv)[1:]).mkdir(parents=True)
+    (jail/str(venv)[1:]).chmod(0o755)
+    for parent in (jail/str(venv)[1:]).parents:
+        if parent == jail:
+            break
+        parent.chmod(0o755)
+    for p in [work,*work.rglob('*')]:
+        if not p.is_symlink():
+            os.chown(p,65534,65534)
+            p.chmod(0o700 if p.is_dir() or p.stat().st_mode & 0o111 else 0o600)
+    phase = 'systemd sandbox'
+    props = ['RootDirectory='+str(jail),'BindReadOnlyPaths=/usr '+str(venv),
+             'User=nobody','Group=nogroup','PrivateNetwork=yes','PrivateDevices=yes',
+             'MountAPIVFS=yes','ProtectProc=invisible','NoNewPrivileges=yes','CapabilityBoundingSet=',
+             'RestrictNamespaces=yes','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
+             'MemoryMax=4G','CPUQuota=180%','TasksMax=350','RuntimeMaxSec=1200','LimitCORE=0',
+             'WorkingDirectory=/work','UMask=0077','Nice=15']
+    args = ['systemd-run','--wait','--pipe','--collect','--quiet']
+    result = subprocess.run(args+['--property='+p for p in props]+[
+        '/usr/bin/env','-i','/usr/bin/python3','-IB','/stage.py','--inside',str(venv/'bin/python')],stdin=subprocess.DEVNULL)
+    require(result.returncode==0, 'sandbox exit '+str(result.returncode))
+    print('STAGING_ONLY_COMPLETE')
+
+
+if __name__ == '__main__':
+    try:
+        if sys.argv[1:2] == ['--inside']:
+            inside(sys.argv[2])
+        else:
+            main()
+    except Exception as exc:
+        print('STOP',phase,type(exc).__name__,getattr(exc,'errno',None),flush=True)
+        raise SystemExit(1)
