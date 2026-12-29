@@ -58,6 +58,7 @@ class DriverTripsListView(EMADBaseView):
             # These are available for other drivers, not the cancelling driver
             Q(status='pending', cancelled_by_driver=True, cancelled_by_driver_id=base_driver)
         ).select_related(
+            'driver_earning',
             'passenger__user',
             'car_type',
             'airport',

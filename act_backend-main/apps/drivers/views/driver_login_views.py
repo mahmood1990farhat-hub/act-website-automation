@@ -5,7 +5,7 @@ from django.contrib.auth import authenticate
 from django.utils.translation import gettext as _
 from django.utils.translation import activate
 from django.conf import settings
-from rest_framework_simplejwt.tokens import RefreshToken
+from apps.accounts.driver_session import issue_driver_refresh
 
 from utils.EMDBase import EMADBaseView
 from utils.common.locale_utils import get_locale
@@ -76,7 +76,7 @@ class DriverLoginView(EMADBaseView):
             return create_error_response(message, locale=locale)
         
         # Generate JWT tokens
-        refresh = RefreshToken.for_user(user)
+        refresh = issue_driver_refresh(user)
         access_token = str(refresh.access_token)
         refresh_token = str(refresh)
         

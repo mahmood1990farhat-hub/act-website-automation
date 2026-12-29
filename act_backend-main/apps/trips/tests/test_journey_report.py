@@ -209,7 +209,25 @@ class JourneyReportTests(TestCase):
         self.assertEqual(report["pickup_address"], "Synthetic airport pickup")
         self.assertEqual(report["dropoff_address"], "Synthetic city drop-off")
         self.assertEqual(report["vehicle_class"]["name_en"], "Comfort Class")
-        self.assertEqual(report["booked_fare"], {"amount": "80.00", "currency": "GBP"})
+        self.assertNotIn("booked_fare", report)
+        data = response.data["data"]
+        self.assertEqual(data["driver_earnings"], "64.00")
+        self.assertFalse({"cost", "booking_details", "driver_commission_percentage",
+                          "base_trip_cost", "stripe_payment_intent", "refund_amount",
+                          "booking_confirmation_pdf"}.intersection(data))
+        self.assertEqual(TripSerializer(self.trip).data["cost"], "80.00")
+
+    def test_offer_contains_only_estimated_driver_share(self):
+        from apps.trips.serializers.trip import TripWithStopPointBasicSerializer
+        self.driver.driver_commission_percentage = Decimal("75.00")
+        self.trip.status = "pending"
+        self.trip.base_driver = None
+        data = TripWithStopPointBasicSerializer(self.trip, context={
+            "for_driver": True, "base_driver": self.driver,
+        }).data
+        self.assertEqual(data["driver_earnings"], "60.00")
+        self.assertFalse({"cost", "driver_commission_percentage", "booking_details",
+                          "base_trip_cost", "booking_confirmation_token"}.intersection(data))
 
     def test_report_uses_persisted_driver_net_not_current_commission_estimate(self):
         self.set_trip(status="completed")
@@ -306,3 +324,101 @@ class JourneyReportTests(TestCase):
         }, partial=True)
         self.assertTrue(serializer.is_valid(), serializer.errors)
         self.assertEqual(serializer.validated_data, {})
+
+    def test_only_verified_driver_app_gets_longer_refresh_window(self):
+        from apps.accounts.driver_session import issue_driver_refresh
+        from rest_framework_simplejwt.tokens import RefreshToken
+        token = issue_driver_refresh(self.driver_user)
+        self.assertTrue(token.get("act_driver_app"))
+        self.assertEqual(token["exp"] - token["iat"], 7 * 86400)
+        self.assertEqual(token.access_token.lifetime, AccessToken.lifetime)
+        token.blacklist()
+        from rest_framework_simplejwt.exceptions import TokenError
+        with self.assertRaises(TokenError):
+            RefreshToken(str(token))
+        for user in (self.user("ordinary", "passenger"), self.other_driver_user):
+            user.is_admin_verified = False
+            ordinary = issue_driver_refresh(user)
+            self.assertIsNone(ordinary.get("act_driver_app"))
+            self.assertEqual(ordinary.lifetime, RefreshToken.lifetime)
+        self.driver_user.is_staff = True
+        self.assertIsNone(issue_driver_refresh(self.driver_user).get("act_driver_app"))
+
+    def test_driver_issue_is_private_and_repeat_safe(self):
+        from apps.complaints.models import TripComplaint
+        url = f"/api/complaints/driver/trips/{self.trip.pk}/incident/"
+        data = {"category": "traffic"}
+        self.assertEqual(self.client_for(self.other_driver_user).post(url, data, format="json").status_code, 404)
+        self.assertEqual(self.client.post(url, {"category": "invalid"}, format="json").status_code, 400)
+        first = self.client.post(url, data, format="json")
+        self.assertEqual(first.status_code, 201)
+        again = self.client.post(url, data, format="json")
+        self.assertEqual(again.data["id"], first.data["id"])
+        self.assertEqual(TripComplaint.objects.filter(trip=self.trip).count(), 1)
+        self.set_trip(status="completed")
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 404)
+
+    def test_driver_app_refresh_rotates_and_rejects_reuse_or_suspension(self):
+        from apps.accounts.driver_session import issue_driver_refresh
+        from rest_framework_simplejwt.tokens import RefreshToken
+        client = APIClient()
+        url = "/api/auth/token/refresh/"
+        original = str(issue_driver_refresh(self.driver_user))
+        def renew(value):
+            return client.post(url, {"refresh_token": value}, format="json")
+        response = renew(original)
+        self.assertEqual(response.status_code, 200)
+        new_value = response.data["refresh_token"]
+        self.assertNotEqual(new_value, original)
+        renewed = RefreshToken(new_value)
+        self.assertTrue(renewed.get("act_driver_app"))
+        self.assertEqual(renewed["exp"] - renewed["iat"], 7 * 86400)
+        self.assertIn(renew(original).status_code, (401, 403))
+        self.driver_user.is_active = False
+        self.driver_user.save(update_fields=["is_active"])
+        self.assertIn(renew(new_value).status_code, (401, 403))
+
+    def test_shared_passenger_refresh_keeps_standard_lifetime(self):
+        from rest_framework_simplejwt.tokens import RefreshToken
+        passenger = self.user("regular-passenger", "passenger")
+        response = APIClient().post("/api/auth/token/refresh/", {
+            "refresh_token": str(RefreshToken.for_user(passenger)),
+        }, format="json")
+        self.assertEqual(response.status_code, 200)
+        token = RefreshToken(response.data["refresh_token"])
+        self.assertIsNone(token.get("act_driver_app"))
+        self.assertEqual(token["exp"] - token["iat"], int(RefreshToken.lifetime.total_seconds()))
+
+    def test_verified_completion_requires_fresh_assigned_fixes_and_safe_exit(self):
+        import json
+        from unittest.mock import Mock
+        from apps.trips.services.proximity import eligible
+        self.set_trip(status="active", started_at=self.started)
+        now = timezone.now().timestamp()
+        target = (self.trip.dropoff_lat, self.trip.dropoff_lng)
+        fixes = [[*target, 5, now-i, now-i] for i in (3, 2, 1)]
+        self.assertTrue(eligible(fixes, target, now))
+        self.assertFalse(eligible(fixes, target, now+11))
+        self.assertFalse(eligible(fixes, target, now, now-1))
+        self.assertFalse(eligible([fixes[0]]*3, target, now))
+        self.assertFalse(eligible(fixes, (target[0]+0.01, target[1]), now))
+        self.assertTrue(eligible(fixes, (target[0]+0.007, target[1]), now))
+        for invalid in (False, 0, 51, None, float("nan")):
+            self.assertFalse(eligible([fixes[0][:2]+[invalid]+fixes[0][3:]] + fixes[1:], target, now))
+        redis = Mock()
+        def post(**body):
+            return self.client.post(self.complete_url, body, format="json")
+        with patch.dict("os.environ", ACT_VERIFIED_PROXIMITY="1"), patch(
+                "apps.trips.views.end_trip._get_redis_connection", return_value=redis):
+            self.assertEqual(post().status_code, 400)
+            redis.get.return_value = None
+            self.assertEqual(post(passenger_exited=True).status_code, 409)
+            record = dict(phase="active", driver_id=self.other_driver.pk, fixes=fixes)
+            redis.get.return_value = json.dumps(record)
+            self.assertEqual(post(passenger_exited=True).status_code, 409)
+            self.assertFalse(DriverEarningLedger.objects.filter(trip=self.trip).exists())
+            record["driver_id"] = self.driver.pk
+            redis.get.return_value = json.dumps(record)
+            self.assertEqual(post(passenger_exited=True).status_code, 200)
+            self.assertEqual(post(passenger_exited=True).status_code, 200)
+            self.assertEqual(DriverEarningLedger.objects.filter(trip=self.trip).count(), 1)

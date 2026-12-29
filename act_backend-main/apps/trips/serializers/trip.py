@@ -227,7 +227,47 @@ class TripSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class TripWithStopPointBasicSerializer(serializers.ModelSerializer):
+class DriverTripProjection:
+    """Explicit driver wire contract. Never inherit new financial model fields."""
+    driver_keys = frozenset("""
+        id status created_at started_at completed_at trip_date trip_time
+        pickup_str pickup_lat pickup_lng dropoff_str dropoff_lat dropoff_lng
+        route_polyline expected_trip_duration_minutes distance_miles
+        passengers_count large_suitcase small_suitcase passenger passenger_info
+        car_type stop_points journey_report
+    """.split())
+
+    def to_representation(self, obj):
+        ctx = self.context
+        if not (ctx.get("for_driver") or ctx.get("account_type") == "normal_driver"):
+            return super().to_representation(obj)
+        data = super().to_representation(obj)
+        result = {k: v for k, v in data.items() if k in self.driver_keys}
+        car = result.get("car_type")
+        if isinstance(car, dict):
+            result["car_type"] = {k: car[k] for k in (
+                "id", "code", "name_en", "name_ar", "desc_en", "desc_ar",
+                "icon", "max_passengers_count", "order") if k in car}
+        driver = ctx.get("base_driver") or getattr(
+            getattr(ctx.get("request"), "user", None), "base_driver", None)
+        amount = None
+        if driver and obj.base_driver_id in (None, driver.pk):
+            if obj.status == "completed" and obj.base_driver_id == driver.pk:
+                ledger = getattr(obj, "driver_earning", None)
+                if ledger and ledger.driver_id == driver.pk:
+                    amount = format(ledger.net_amount, ".2f")
+            elif obj.status in ("pending", "accepted", "driver_on_the_way", "active"):
+                if ctx.get("for_driver"):
+                    amount = data.get("driver_earnings")
+                elif obj.cost is not None:
+                    rule = CommissionResolver.get_commission_rule(
+                        vehicle_type=obj.car_type, driver=driver)
+                    amount = format(obj.cost * rule.driver_percentage / Decimal("100"), ".2f")
+        result["driver_earnings"] = amount
+        return result
+
+
+class TripWithStopPointBasicSerializer(DriverTripProjection, serializers.ModelSerializer):
     stop_points = StopPointSerializer(many=True, read_only=True)
     airport_info = AirportSerializer(source='airport', read_only=True)
     # Override passenger and car_type to return full objects instead of IDs
@@ -336,7 +376,7 @@ class TripWithStopPointBasicSerializer(serializers.ModelSerializer):
         }
 
 
-class TripWithStopPointSerializer(serializers.ModelSerializer):
+class TripWithStopPointSerializer(DriverTripProjection, serializers.ModelSerializer):
     stop_points = StopPointSerializer(many=True, read_only=True)
 
     airport_info = AirportSerializer(source='airport', read_only=True)
@@ -494,11 +534,6 @@ class DriverTripDetailSerializer(TripWithStopPointSerializer):
                 "code": vehicle.code,
                 "name_en": vehicle.name_en,
                 "name_ar": vehicle.name_ar,
-            },
-            # Existing ACT booking amounts are denominated in GBP. This is the
-            # booked fare, not an estimate of the driver's net earnings.
-            "booked_fare": None if obj.cost is None else {
-                "amount": format(obj.cost, ".2f"), "currency": "GBP",
             },
             "started_at": timestamp.to_representation(started) if started else None,
             "completed_at": timestamp.to_representation(completed) if completed else None,

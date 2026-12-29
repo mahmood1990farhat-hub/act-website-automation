@@ -232,10 +232,7 @@ class StopPoint(models.Model):
         return f"StopPoint for Trip #{self.trip_id} at {self.point_lat},{self.point_lng}"
 
 
-
-
-
-
-
-
-
+class PickupApproach(models.Model):
+    trip = models.OneToOneField(Trip, on_delete=models.CASCADE, primary_key=True)
+    observed_at = models.DateTimeField(auto_now_add=True)
+    delivery_status = models.CharField(max_length=20, default="held")
