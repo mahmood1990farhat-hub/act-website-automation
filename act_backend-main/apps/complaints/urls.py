@@ -10,7 +10,10 @@ from .views import (
     PassengerViewLostPropertyDetailView,
 )
 
+from apps.complaints.views.driver_incident import DriverIncidentView
+
 urlpatterns = [
+    path("driver/trips/<int:trip_id>/incident/", DriverIncidentView.as_view()),
     # Legacy endpoints
     path('create/', CreateComplaintView.as_view()),
     path('trip/create/', CreateTripComplaintView.as_view(), name='complaint-list'),

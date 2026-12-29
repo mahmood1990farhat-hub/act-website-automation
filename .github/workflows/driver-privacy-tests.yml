@@ -78,7 +78,7 @@ jobs:
           git diff --name-only dcf77e6685920b30177d730d4f776712fa274fe9 HEAD > journey-report-evidence/changed-paths.txt
           while IFS= read -r path; do
             case "$path" in
-              act_backend-main/apps/trips/serializers/trip.py|act_backend-main/apps/trips/views/driver_trips.py|act_backend-main/apps/trips/tests/test_journey_report.py|act_backend-main/apps/accounts/driver_session.py|act_backend-main/apps/drivers/views/driver_login_views.py|act_backend-main/apps/accounts/views/auht_views.py|.github/workflows/driver-privacy-tests.yml) ;;
+              act_backend-main/apps/trips/serializers/trip.py|act_backend-main/apps/trips/views/driver_trips.py|act_backend-main/apps/trips/tests/test_journey_report.py|act_backend-main/apps/accounts/driver_session.py|act_backend-main/apps/drivers/views/driver_login_views.py|act_backend-main/apps/accounts/views/auht_views.py|.github/workflows/driver-privacy-tests.yml|act_backend-main/apps/complaints/views/driver_incident.py|act_backend-main/apps/complaints/urls.py|act_backend-main/apps/trips/tests/journey_report_test_urls.py) ;;
               *) echo "Unexpected source path: $path"; exit 1 ;;
             esac
           done < journey-report-evidence/changed-paths.txt

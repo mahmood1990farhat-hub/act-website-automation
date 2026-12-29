@@ -343,3 +343,17 @@ class JourneyReportTests(TestCase):
             self.assertEqual(ordinary.lifetime, RefreshToken.lifetime)
         self.driver_user.is_staff = True
         self.assertIsNone(issue_driver_refresh(self.driver_user).get("act_driver_app"))
+
+    def test_driver_issue_is_private_and_repeat_safe(self):
+        from apps.complaints.models import TripComplaint
+        url = f"/api/complaints/driver/trips/{self.trip.pk}/incident/"
+        data = {"category": "traffic"}
+        self.assertEqual(self.client_for(self.other_driver_user).post(url, data, format="json").status_code, 404)
+        self.assertEqual(self.client.post(url, {"category": "invalid"}, format="json").status_code, 400)
+        first = self.client.post(url, data, format="json")
+        self.assertEqual(first.status_code, 201)
+        again = self.client.post(url, data, format="json")
+        self.assertEqual(again.data["id"], first.data["id"])
+        self.assertEqual(TripComplaint.objects.filter(trip=self.trip).count(), 1)
+        self.set_trip(status="completed")
+        self.assertEqual(self.client.post(url, data, format="json").status_code, 404)
