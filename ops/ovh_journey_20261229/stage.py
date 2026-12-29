@@ -215,11 +215,70 @@ def missing_sonames(data):
         data)))
 
 
+PG_EXT = Path('/usr/share/postgresql/15/extension')
+
+
+def classify_control_error(data):
+    if ('NotSupportedError' in data and 'extension "postgis" is not available' in data
+            and 'could not open extension control file' in data.lower()
+            and str(PG_EXT/'postgis.control') in data and 'No such file or directory' in data):
+        return 'missing_postgis_control'
+    if 'could not open extension control file' in data.lower():
+        return 'other_control_error'
+    return 'unconfirmed'
+
+
+def verify_pair(work):
+    results = []
+    for label in ('baseline','journey'):
+        log = work/(label+'.log')
+        require(log.resolve(strict=True) == log and log.is_file()
+                and log.stat().st_size < 2000000, 'previous log unavailable '+label)
+        result = classify_control_error(log.read_text(errors='replace'))
+        print('PREVIOUS', label, result, flush=True)
+        results.append(result)
+    require(results == ['missing_postgis_control']*2, 'different database failure, no retry')
+
+
+def postgis_link(ext=PG_EXT, alternatives=Path('/etc/alternatives')):
+    entry = ext/'postgis.control'
+    require(entry.is_symlink(), 'PostGIS control link not found')
+    via = Path(os.path.abspath(entry.parent/entry.readlink()))
+    require(via.parent == alternatives and re.fullmatch(r'[A-Za-z0-9_.+-]+',via.name)
+            and 'postgis' in via.name and via.is_symlink(), 'unexpected PostGIS link')
+    target = via.resolve(strict=True)
+    require(target == ext/'postgis-3.control' and target.is_file(), 'unexpected PostGIS target')
+    return via.name, target
+
+
+def install_control(jail, link):
+    name, target = link
+    (jail/'etc/alternatives'/name).symlink_to(target)
+    print('STAGED_POSTGIS_CONTROL',flush=True)
+
+
+# No persistent database change. Run after network isolation and private initdb.
+PROBE = """BEGIN;
+DO $$ BEGIN
+    IF current_setting('data_directory') <> '/work/db'
+       OR current_database() <> 'act_tracking_test' THEN
+        RAISE EXCEPTION 'unexpected database';
+    END IF;
+END $$;
+CREATE EXTENSION postgis;
+SELECT postgis_lib_version(), ST_AsText(ST_MakePoint(0,0));
+ROLLBACK;"""
+
+
 def check_previous(review):
     require(re.fullmatch(r'/var/tmp/act-review-[a-z0-9_]{8}',str(review))
             and review.resolve(strict=True) == review and review.stat().st_uid == 0
             and review.stat().st_mode & 0o077 == 0, 'invalid review directory')
-    log = review/'root/work/python_imports.log'
+    work = review/'root/work'
+    if (work/'baseline.log').exists() or (work/'journey.log').exists():
+        verify_pair(work)
+        return 'postgis'
+    log = work/'python_imports.log'
     require(log.resolve(strict=True) == log and log.is_file()
             and log.stat().st_size < 512000, 'previous preflight log unavailable')
     data = log.read_text(errors='replace')
@@ -290,6 +349,11 @@ def inside(py, host_namespace, backend_only=False):
         if result.returncode:
             for soname in missing_sonames(data)[:5]:
                 print('MISSING_LIBRARY',soname,flush=True)
+            for token in ('could not open extension control file','could not load library',
+                          'could not access file','already exists','does not exist','undefined symbol',
+                          'could not open file','extension "postgis" is not available'):
+                if token in data.lower():
+                    print('DATABASE_DIAGNOSTIC',label,token,flush=True)
             markers = ('permission denied','no such file','cannot find module','module not found',
                        'failed to fetch','getaddrinfo','network is unreachable','type error',
                        'connection refused','not available','could not open','out of memory')
@@ -324,6 +388,8 @@ def inside(py, host_namespace, backend_only=False):
         'postgres',[pg+'pg_ctl','-D','/work/db','-l','/work/postgres-server.log','-o','-k /tmp -h 127.0.0.1 -p 5432','-w','start']):
         try:
             if run('createdb',[pg+'createdb','-h','127.0.0.1','-U','act','act_tracking_test']):
+                require(run('postgis_probe',[pg+'psql','-X','-w','-h','127.0.0.1','-U','act',
+                    '-d','act_tracking_test','-v','ON_ERROR_STOP=1','-c',PROBE]),'PostGIS probe failed')
                 run('django',manage+['check'])
                 run('models',manage+['makemigrations','trips','--check','--dry-run'])
                 if run('baseline',manage+['migrate','trips','0009','--noinput']) and run('plan',manage+['migrate','trips','0010','--plan']):
@@ -352,7 +418,8 @@ def inside(py, host_namespace, backend_only=False):
 def main():
     global phase
     os.umask(0o077)
-    backend_only = sys.argv[1:2] == ['--backend-only']
+    retry = sys.argv[1:2] == ['--postgis-retry']
+    backend_only = retry or sys.argv[1:2] == ['--backend-only']
     if backend_only:
         _, host, b, runtime = sys.argv[1:5]
         require(len(sys.argv) in (5,6), 'arguments')
@@ -362,6 +429,11 @@ def main():
         web, node = Path(w), Path(executable)
     require(os.getuid() == 0 and host == socket.gethostname(), 'host or account')
     previous = check_previous(Path(sys.argv[5])) if backend_only and len(sys.argv)==6 else None
+    require(not retry or previous == 'postgis', 'previous PostGIS failure required')
+    control = None
+    if previous == 'postgis' or (PG_EXT/'postgis.control').is_symlink():
+        control = postgis_link()
+        print('POSTGIS_CONTROL_TARGET_VERIFIED',flush=True)
     base, venv = Path(b), Path(runtime)
     for p in filter(None,(base,web,venv,node)):
         require(p.resolve(strict=True) == p and str(p).startswith('/srv/act/') and re.fullmatch(r'[a-zA-Z0-9/_.-]+',str(p)), 'paths')
@@ -405,7 +477,9 @@ def main():
             (jail/'etc'/name).chmod(0o644)
     phase = 'native libraries'
     installed = stage_math_links(jail)
-    require(not previous or previous in installed, 'missing library link not resolved')
+    require(previous in (None,'postgis') or previous in installed, 'missing library link not resolved')
+    if control:
+        install_control(jail,control)
     (jail/'etc/passwd').write_text('nobody:x:65534:65534:nobody:/work:/usr/sbin/nologin\n')
     (jail/'etc/group').write_text('nogroup:x:65534:\n')
     for name in ('passwd','group'):
