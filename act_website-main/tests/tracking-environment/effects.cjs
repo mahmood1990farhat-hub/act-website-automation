@@ -604,6 +604,28 @@ test('provider: the route is visible without a fabricated driver marker and stat
   });
 });
 
+for (const kind of ['provider', 'hook']) {
+  test(kind + ': verified approach clears on departure, staleness and completion', () => {
+    withHarness(kind, 'https://staging.example.invalid/api', {}, h => {
+      h.authenticate();
+      const socket = h.sockets[0];
+      const near = {...LOCATION, approaching: true};
+      h.emitLocation(socket, near);
+      assertStatus(h, 'approaching', 'Your driver is within half a mile of pickup.');
+      h.emitLocation(socket, LOCATION);
+      assertStatus(h, 'live', 'Live driver location');
+      h.emitLocation(socket, near);
+      h.advanceTime(30000);
+      assertStatus(h, 'stale', 'Driver location is out of date. Waiting for an update…');
+      h.emitLocation(socket, near);
+      h.emit(socket, {type: 'ended', reason: 'completed'});
+      h.emitLocation(socket, near);
+      assertStatus(h, 'completed', 'Trip completed. Tracking has stopped.');
+      assertReset(h);
+    });
+  });
+}
+
 console.log('Controlled effect simulation: real source, fake transport/Maps/clock/animation; no browser or connected acceptance.');
 let failed = 0;
 for (const [index, entry] of cases.entries()) {
