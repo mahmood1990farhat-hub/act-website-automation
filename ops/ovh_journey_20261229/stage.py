@@ -56,20 +56,39 @@ def candidate(base, web, out):
     return files
 
 
-def copy_sources(base, target, backend):
+def dependency_root(web, allowed):
+    root = (web/'node_modules').resolve(strict=True)
+    require(root.is_relative_to(allowed) and root != allowed and root.is_dir()
+            and not web.is_relative_to(root), 'dependency location outside approved website tree')
+    for pkg, version in [('next','16.5.2'),('react','19.3.1'),('react-dom','19.3.1'),('typescript','5.8.3')]:
+        manifest = root/pkg/'package.json'
+        require(manifest.resolve(strict=True) == manifest and
+                json.loads(manifest.read_bytes())['version'] == version, 'dependency drift '+pkg)
+    cli = root/'next/dist/bin/next'
+    require(cli.resolve(strict=True) == cli and cli.is_file(), 'Next CLI unavailable')
+    return root
+
+
+def copy_sources(base, target, backend, modules=None):
     skip = {'.git','.venv','venv','__pycache__','.next','.cache','media','private_driver_documents',
             'logs','staticfiles','coverage','.ssh','.aws','.npmrc','.netrc','credentials','secrets'}
-    # Never dereference a link on the host. Recreate local dependency
+    # Only the separately validated dependency root can be linked. Recreate local
     # links only when the destination already exists in the fresh copy.
     area = 'backend' if backend else 'web'
     links = []
     excluded = []
     def ignore(folder, names):
-        rel = Path(folder).relative_to(base)
+        folder = Path(folder)
+        if modules is not None and folder.is_relative_to(modules):
+            rel = Path('node_modules')/folder.relative_to(modules)
+        else:
+            rel = folder.relative_to(base)
         omit = set()
         for name in names:
             path = Path(folder)/name
-            if (name in skip or name.startswith('.env') or name.endswith(('.pem','.key','.p12','.pfx','.sqlite3','.log','.dump','.sql','.pyc'))
+            if modules is not None and folder == base and name == 'node_modules':
+                omit.add(name)
+            elif (name in skip or name.startswith('.env') or name.endswith(('.pem','.key','.p12','.pfx','.sqlite3','.log','.dump','.sql','.pyc'))
                     or 'firebase-adminsdk' in name.lower() or 'service-account' in name.lower()):
                 omit.add(name)
             elif path.is_symlink():
@@ -86,15 +105,18 @@ def copy_sources(base, target, backend):
         return omit
     shutil.copytree(base, target, symlinks=True, ignore=ignore, copy_function=shutil.copy)
     deps = target/'node_modules'
+    if modules is not None:
+        shutil.copytree(modules, deps, symlinks=True, ignore=ignore, copy_function=shutil.copy)
     restored = 0
     for rel, raw in links:
         # Reject traversal above the dependency root even if it comes back.
         if raw.is_absolute():
-            if not raw.is_relative_to(base/'node_modules'):
+            origin = modules if modules is not None and raw.is_relative_to(modules) else base/'node_modules'
+            if not raw.is_relative_to(origin):
                 excluded.append(('external', rel))
                 continue
             parts = []
-            tokens = raw.relative_to(base/'node_modules').parts
+            tokens = raw.relative_to(origin).parts
         else:
             parts = list(rel.parent.parts[1:])
             tokens = raw.parts
@@ -135,13 +157,22 @@ def overlay(out, work, files, fetcher=fetch):
         dest.write_bytes(data)
 
 
-def inside(py):
+def verify_network(host_namespace):
+    require(os.readlink('/proc/self/ns/net') != host_namespace, 'host network namespace')
+    rows = Path('/proc/self/net/dev').read_text().splitlines()[2:]
+    require([row.partition(':')[0].strip() for row in rows] == ['lo'], 'network isolation')
+    print('PRIVATE_LOOPBACK_VERIFIED',flush=True)
+
+
+def inside(py, host_namespace):
+    global phase
+    phase = 'sandbox checks'
     # All paths below are within the disconnected temporary root.
     require(os.geteuid() != 0 and Path('/work/.isolated').is_file(), 'isolation')
-    require({name for _, name in socket.if_nameindex()} == {'lo'}, 'network isolation')
+    verify_network(host_namespace)
     require(not Path('/run/postgresql').exists(), 'run')
     pg = '/usr/lib/postgresql/15/bin/'
-    env = dict(PATH='/usr/bin:/bin:'+pg, HOME='/work', LANG='C.UTF-8', LC_ALL='C.UTF-8',
+    env = dict(PATH='/tools:/usr/bin:/bin:'+pg, HOME='/work', LANG='C.UTF-8', LC_ALL='C.UTF-8',
                PYTHONDONTWRITEBYTECODE='1', NEXT_TELEMETRY_DISABLED='1', CI='1',
                DJANGO_SETTINGS_MODULE='myProject.settings.journey_report_tests',
                ACT_TRACKING_ACCESS_TESTS='1', SECRET_KEY=os.urandom(32).hex(), DEBUG='False',
@@ -159,6 +190,10 @@ def inside(py):
 
     def run(label, args, cwd='/work/backend'):
         print('RUN', label, flush=True)
+        if not os.access(args[0],os.X_OK):
+            print('FAIL',label,'runtime unavailable',flush=True)
+            failures.append(label)
+            return False
         with open('/work/'+label+'.log','w') as log:
             result = subprocess.run(args, cwd=cwd, env=env, stdout=log, stderr=subprocess.STDOUT)
         data = Path('/work/'+label+'.log').read_text(errors='replace')
@@ -173,6 +208,8 @@ def inside(py):
         print('PASS',label, re.findall(r'Ran [0-9]+ tests',data),flush=True)
         return True
 
+    phase = 'isolated tests'
+    run('node_version',['/node','-e','if(process.version!=="v24.24.0")process.exit(1)'])
     manage = [py, 'manage.py']
     if run('initdb',[pg+'initdb','-D','/work/db','-U','act','-A','trust','--no-locale','-E','UTF8']) and run(
         'postgres',[pg+'pg_ctl','-D','/work/db','-l','/work/postgres-server.log','-o','-k /tmp -h 127.0.0.1 -p 5432','-w','start']):
@@ -212,8 +249,8 @@ def main():
     for name, pin in [('package.json','7046f06e624c'),('package-lock.json','0890381eaa4f'),('next.config.ts','f46be3441e83')]:
         data = (web/name).read_bytes()
         require(hashlib.sha1(b'blob '+str(len(data)).encode()+b'\0'+data).hexdigest().startswith(pin),'website drift')
-    for pkg, version in [('next','16.5.2'),('react','19.3.1'),('react-dom','19.3.1'),('typescript','5.8.3')]:
-        require(json.loads((web/'node_modules'/pkg/'package.json').read_bytes())['version']==version,'dependency drift')
+    modules = dependency_root(web, Path('/srv/act/website'))
+    print('DEPENDENCIES_VERIFIED',flush=True)
     out = Path(tempfile.mkdtemp(prefix='act-review-',dir='/var/tmp'))
     print('PRIVATE_REVIEW',out,flush=True)
     phase = 'download and verify'
@@ -227,7 +264,9 @@ def main():
     phase = 'backend copy'
     omitted = copy_sources(base,work/'backend',True)
     phase = 'website copy'
-    omitted += copy_sources(web,work/'web',False)
+    omitted += copy_sources(web,work/'web',False,modules)
+    dependency_root(work/'web',work/'web')
+    print('DEPENDENCY_COPY_VERIFIED',flush=True)
     phase = 'test files and overlay'
     overlay(out,work,files)
     (work/'.isolated').touch()
@@ -247,6 +286,9 @@ def main():
         (jail/'etc'/name).chmod(0o644)
     shutil.copyfile(node,jail/'node')
     (jail/'node').chmod(0o755)
+    (jail/'tools').mkdir()
+    (jail/'tools').chmod(0o755)
+    (jail/'tools/node').symlink_to('../node')
     shutil.copyfile(__file__,jail/'stage.py')
     (jail/'stage.py').chmod(0o644)
     (jail/str(venv)[1:]).mkdir(parents=True)
@@ -263,12 +305,12 @@ def main():
     props = ['RootDirectory='+str(jail),'BindReadOnlyPaths=/usr '+str(venv),
              'User=nobody','Group=nogroup','PrivateNetwork=yes','PrivateDevices=yes',
              'MountAPIVFS=yes','ProtectProc=invisible','NoNewPrivileges=yes','CapabilityBoundingSet=',
-             'RestrictNamespaces=yes','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6',
+             'RestrictNamespaces=yes','RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK',
              'MemoryMax=4G','CPUQuota=180%','TasksMax=350','RuntimeMaxSec=1200','LimitCORE=0',
              'WorkingDirectory=/work','UMask=0077','Nice=15']
     args = ['systemd-run','--wait','--pipe','--collect','--quiet']
     result = subprocess.run(args+['--property='+p for p in props]+[
-        '/usr/bin/env','-i','/usr/bin/python3','-IB','/stage.py','--inside',str(venv/'bin/python')],stdin=subprocess.DEVNULL)
+        '/usr/bin/env','-i','/usr/bin/python3','-IB','/stage.py','--inside',str(venv/'bin/python'),os.readlink('/proc/self/ns/net')],stdin=subprocess.DEVNULL)
     require(result.returncode==0, 'sandbox exit '+str(result.returncode))
     print('STAGING_CHECKS_DONE_REVIEW_OMISSIONS' if omitted else 'STAGING_ONLY_COMPLETE')
 
@@ -276,7 +318,7 @@ def main():
 if __name__ == '__main__':
     try:
         if sys.argv[1:2] == ['--inside']:
-            inside(sys.argv[2])
+            inside(sys.argv[2],sys.argv[3])
         else:
             main()
     except Exception as exc:
