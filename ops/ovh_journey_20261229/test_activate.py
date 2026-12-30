@@ -132,15 +132,15 @@ class MigrationBoundary(unittest.TestCase):
             self.assertEqual(ctl.call_count,1)
             self.assertNotIn(a.TIMER,ctl.call_args.args)
 
-    def test_v4_log(self):
+    def test_v5_log(self):
         with patch.object(a,'Path') as cls:
             log=cls.return_value
             log.resolve.return_value=log
             log.stat.return_value.st_uid=0
-            log.read_bytes.return_value=b'0010_COMMITTED\nINTERRUPTED_AT VERIFY_SERVICES\nRECOVERY\nPREVIOUS_SERVICE_PATHS_RESTORED\nSTOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError health\n'
-            a.v4_state()
+            log.read_bytes.return_value=b'EXISTING_0010_VERIFIED\nFAILED_SERVICE dev-web STATUS 1\nINTERRUPTED_AT VERIFY_SERVICES\nRECOVERY\nPREVIOUS_SERVICE_PATHS_RESTORED\nSTOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError startup failed dev-web\n'
+            a.v5_state()
             log.read_bytes.return_value+=b'R1_ACTIVATED_HEALTHY\n'
-            with self.assertRaises(RuntimeError):a.v4_state()
+            with self.assertRaises(RuntimeError):a.v5_state()
 
 class OriginRecovery(unittest.TestCase):
     def test_stopped_origin(self):
@@ -168,7 +168,49 @@ class OriginRecovery(unittest.TestCase):
 
     def test_activation_and_recovery(self):
         for ids in ((1,2,3),None):
-            with patch.object(a,'prop',return_value='active'),patch.object(a,'verify_paths'),patch.object(a,'health',return_value=True),patch.object(a.time,'sleep'),patch.object(a,'ctl'),patch.object(a,'active',return_value=True),patch.object(a,'verify_restart'),patch.object(a,'ensure_origin') as restore,patch.object(a,'origin_ready',return_value=False):
+            with patch.object(a,'prop',return_value='active'),patch.object(a,'verify_paths'),patch.object(a,'health',return_value=True),patch.object(a.time,'sleep'),patch.object(a,'ctl'),patch.object(a,'active',return_value=True),patch.object(a,'verify_restart'),patch.object(a,'mounted_access'),patch.object(a,'ensure_origin') as restore,patch.object(a,'origin_ready',return_value=False):
                 with self.assertRaisesRegex(RuntimeError,'final health'):
                     a.start({},None,ids)
                 restore.assert_called_once()
+
+class CacheGate(unittest.TestCase):
+    def test_exact_override(self):
+        path=str(a.WEB_ROOT)
+        draft=('[Service]\nWorkingDirectory='+path+'\n').encode()
+        extended=a.web_override(draft,path)
+        self.assertEqual(extended,draft+b'ReadWritePaths='+path.encode()+b'/.next/cache\n')
+        for data,key in [(draft,path+'2'),(extended,path),(draft+b'ReadWritePaths=/\n',path)]:
+            with self.assertRaises(RuntimeError):a.web_override(data,key)
+
+    def test_access_pair(self):
+        with patch.object(a,'cache_contract'),patch.object(a,'runner',side_effect=[b'0 0 0 0\n',b'1 0 0 0\n']) as run:
+            a.test_access()
+            before,after=[c.args[0] for c in run.call_args_list]
+            self.assertIn('--property=ProtectSystem=strict',before)
+            after.remove('--property='+a.CACHE_RULE)
+            self.assertEqual(before,after)
+            compile(a.ACCESS_TEST,'access','exec')
+
+    def test_no_switch_on_uncertainty(self):
+        for outputs in [[b'1 0 0 0'],[b'0 0 0 0',b'0 0 0 0'],[b'0 0 0 0',b'1 1 0 0'],[b'']]:
+            with patch.object(a,'cache_contract'),patch.object(a,'runner',side_effect=outputs):
+                with self.assertRaises(RuntimeError):a.test_access()
+    def test_namespace(self):
+        for wanted,flags in [(False,[1,1,1,1]),(True,[1,1,1,0])]:
+            with patch.object(a,'prop',return_value='123'),patch.object(Path,'samefile',return_value=True),patch.object(a.os,'statvfs',side_effect=[Mock(f_flag=f) for f in flags]):
+                a.mounted_access(wanted)
+        with patch.object(a,'prop',return_value='123'),patch.object(Path,'samefile',return_value=True),patch.object(a.os,'statvfs',return_value=Mock(f_flag=0)):
+            with self.assertRaises(RuntimeError):a.mounted_access(True)
+
+    def test_real_draft_roundtrip(self):
+        import routes
+        with tempfile.TemporaryDirectory() as d:
+            path=str(a.WEB_ROOT)
+            draft=routes.preview('dev-web',str(release.OLD['web']),path,'').encode()
+            drafts={key:b'[Service]\n' for key in (*a.SERVICE,'schedule')}
+            drafts['dev-web']=a.web_override(draft,path)
+            release.switch_files(Path(d),drafts)
+            override=Path(d)/'act-dev-web.service.d/zz-act-journey.conf'
+            self.assertEqual(override.read_bytes(),drafts['dev-web'])
+            release.switch_files(Path(d),drafts,True)
+            self.assertFalse(override.exists())

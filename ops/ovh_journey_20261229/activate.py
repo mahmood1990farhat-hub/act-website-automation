@@ -184,13 +184,68 @@ def verify_restart(paths,ids):
     require(django_read(process_env('full-api'),paths,True)==ids,'post-migration identity')
     mark('MIGRATION_VERIFIED')
 
-def v4_state():
-    log=Path('/root/act-r1-activation.RM313rvj/activation.log')
+WEB_ROOT=Path('/srv/act/website/build-journey-4d0c0b7-174b8eed')
+CACHE=WEB_ROOT/'.next/cache'
+CACHE_RULE='ReadWritePaths='+str(CACHE)
+def web_override(data,path):
+    require(path==str(WEB_ROOT) and data==('[Service]\nWorkingDirectory='+path+'\n').encode(),'unexpected website draft')
+    return data+(CACHE_RULE+'\n').encode()
+
+def cache_contract():
+    account=pwd.getpwnam('act-web')
+    require(CACHE.resolve(strict=True)==CACHE and CACHE.is_dir(),'linked or missing cache')
+    st=CACHE.stat()
+    require(st.st_uid==account.pw_uid and st.st_gid==account.pw_gid and st.st_mode&0o7777==0o700,'cache ownership')
+    for p in (WEB_ROOT,WEB_ROOT/'.next',WEB_ROOT/'node_modules'):
+        require(p.resolve(strict=True)==p and p.stat().st_uid==0 and not p.stat().st_mode&0o022,'writable parent')
+    require(prop(unit('dev-web'),'ProtectSystem')=='strict','web protection drift')
+
+ACCESS_TEST="""
+import os,sys
+if os.geteuid()==0 or os.readlink('/proc/self/ns/net')==sys.argv[1]:
+    raise SystemExit(2)
+if os.getcwd()!=sys.argv[2] or not os.path.isdir('.next/cache'):
+    raise SystemExit(3)
+print(' '.join(str(int(os.access(p,os.W_OK))) for p in ('.next/cache','.','.next','node_modules')))
+"""
+def try_access(grant):
+    props=['User=act-web','Group=act-web','PrivateNetwork=yes','PrivateTmp=yes',
+           'NoNewPrivileges=yes','ProtectSystem=strict','CapabilityBoundingSet=',
+           'WorkingDirectory='+str(WEB_ROOT),'RuntimeMaxSec=20','UMask=0077']
+    if grant: props.append(CACHE_RULE)
+    out=runner(['/usr/bin/systemd-run','--quiet','--collect','--wait','--pipe']+
+               ['--property='+v for v in props]+['/usr/bin/python3','-IB','-c',ACCESS_TEST,
+               os.readlink('/proc/self/ns/net'),str(WEB_ROOT)],timeout=35).strip()
+    require(re.fullmatch(rb'[01] [01] [01] [01]',out),'cache probe format')
+    print('CACHE_ROOT_NEXT_MODULES', 'fixed' if grant else 'strict',out.decode(),flush=True)
+    return out
+
+def test_access():
+    cache_contract()
+    require(try_access(False)==b'0 0 0 0','V5 access failure not reproduced')
+    require(try_access(True)==b'1 0 0 0','candidate cache isolation')
+    mark('CACHE_ONLY_WRITE_VERIFIED')
+
+def mounted_access(expected):
+    service=unit('dev-web')
+    pid=int(prop(service,'MainPID'))
+    require(pid>1,'web pid')
+    base=Path('/proc',str(pid),'root')
+    for p,writable in [(WEB_ROOT,False),(WEB_ROOT/'.next',False),(WEB_ROOT/'node_modules',False),(CACHE,expected)]:
+        seen=base/str(p)[1:]
+        require(seen.samefile(p),'web mount drift')
+        require(bool(os.statvfs(seen).f_flag & os.ST_RDONLY)==(not writable),'web mount access')
+    require(str(pid)==prop(service,'MainPID'),'web pid changed')
+    mark('R1_CACHE_MOUNT_VERIFIED' if expected else 'V5_CACHE_READ_ONLY_CONFIRMED')
+
+def v5_state():
+    log=Path('/root/act-r1-activation.TLV0EORp/activation.log')
     require(log.resolve()==log and log.stat().st_uid==0,'log path')
     rows=log.read_bytes().splitlines()
-    require(rows.count(b'0010_COMMITTED')==1 and b'INTERRUPTED_AT VERIFY_SERVICES' in rows
+    require(b'EXISTING_0010_VERIFIED' in rows and b'FAILED_SERVICE dev-web STATUS 1' in rows
+            and b'INTERRUPTED_AT VERIFY_SERVICES' in rows
             and rows[-2:]==[b'PREVIOUS_SERVICE_PATHS_RESTORED',
-            b'STOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError health'],'unexpected V4 state')
+            b'STOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError startup failed dev-web'],'unexpected V5 state')
 
 def read_installed_schema(env,paths):
     old=str(rel.OLD['backend'])
@@ -221,17 +276,17 @@ def preserve_copies(paths,entries):
     roots={'backend':Path(paths['full-api']),'web':Path(paths['dev-web'])}
     for name,dst in roots.items():
         require(dst.parent==rel.OLD[name].parent and dst!=rel.OLD[name] and dst.resolve()==dst
-                and dst.is_dir() and dst.stat().st_uid==0,'unexpected V4 destination')
+                and dst.is_dir() and dst.stat().st_uid==0,'unexpected V5 destination')
     for key,(_,digest) in entries.items():
         area,rest=key.split('/',1)
         f=roots[area]/rest
-        require(f.resolve()==f and rel.sha(f.read_bytes())==digest,'V4 file drift')
+        require(f.resolve()==f and rel.sha(f.read_bytes())==digest,'V5 file drift')
     build=roots['web']/'.next'
-    require(build.resolve()==build and rel.build_digest(build)==DIGEST,'V4 build drift')
+    require(build.resolve()==build and rel.build_digest(build)==DIGEST,'V5 build drift')
     for proc in Path('/proc').glob('[0-9]*/cwd'):
         try: cwd=Path(os.readlink(proc))
         except (FileNotFoundError,ProcessLookupError): continue
-        require(not any(cwd.is_relative_to(d) for d in roots.values()),'V4 still in use')
+        require(not any(cwd.is_relative_to(d) for d in roots.values()),'V5 still in use')
     previous={}
     try:
         for dst in roots.values():
@@ -241,7 +296,7 @@ def preserve_copies(paths,entries):
     except BaseException:
         for dst,saved in previous.items(): saved.rename(dst)
         raise
-    mark('V4_UNUSED_COPIES_PRESERVED')
+    mark('V5_UNUSED_COPIES_PRESERVED')
     return previous
 
 
@@ -314,7 +369,9 @@ def start(paths,routes,ids=None):
     wait_for(ready,50,'health')
     time.sleep(3)
     require(health(paths,routes),'unstable')
-    if ids is not None: verify_restart(paths,ids)
+    if ids is not None:
+        verify_restart(paths,ids)
+        mounted_access(True)
     try:
         ensure_origin(routes)
     except Exception:
@@ -355,7 +412,7 @@ def switch(record,drafts,routes,ids,undo=False):
 def main():
     global rel
     require(os.getuid()==0 and socket.gethostname()=='vps-746cb6a8','host')
-    require(len(sys.argv)==3 and sys.argv[1] in ('--resume-v4','--rollback'),'mode')
+    require(len(sys.argv)==3 and sys.argv[1] in ('--resume-v5','--rollback'),'mode')
     undo=sys.argv[1]=='--rollback'
     os.umask(0o077)
     lock=open('/run/act-r1-deploy.lock','a')
@@ -377,7 +434,9 @@ def main():
         require(rel.sha(drafts[k])==item['remove_only_if_matching'],'snippet')
         for path,digest in item['source_hashes'].items():
             require(rel.sha(c.read(Path(path)))==digest,'configuration changed')
+    extended=web_override(drafts['dev-web'],new['dev-web'])
     if undo:
+        drafts['dev-web']=extended
         verify_paths(new)
         for k,data in drafts.items():
             require(c.read(ROOT/(unit(k)+'.d')/b.NAME)==data,'override conflict')
@@ -407,7 +466,11 @@ def main():
     require(rel.public_parity(rel.OLD['web'],values)==rel.public_parity(web,values),'public config')
     env=process_env('full-api')
     verify_paths(old)
-    v4_state()
+    v5_state()
+    drafts['dev-web']=extended
+    mark('CHECK_V5_MOUNT')
+    cache_contract()
+    mounted_access(False)
     previous=preserve_copies(new,entries)
     mark('PREPARE_VERSIONED_PATHS')
     # No automatic deletion. Set failed, unused copies aside to allow retry.
@@ -415,6 +478,8 @@ def main():
         copy_release(new,archive,entries,web,s)
         mark('TEST_INSTALLED_WEBSITE')
         private_probe(new)
+        mark('TEST_CACHE_ACCESS')
+        test_access()
         mark('CHECK_DJANGO_PLAN')
         ids=read_installed_schema(env,new)
         mark('EXISTING_0010_VERIFIED')
@@ -439,6 +504,7 @@ def main():
     (recovery/'rollback').write_text('#!/bin/sh\nexec /usr/bin/python3 -IB '+str(recovery/'activate.py')+' --rollback '+str(out)+'\n')
     (recovery/'rollback').chmod(0o700)
     print('RECOVERY_DIRECTORY',recovery,flush=True)
+    cache_contract()
     mark('FINAL_DJANGO_PLAN')
     require(read_installed_schema(process_env('full-api'),new)==ids,'pre-drain identity')
     switch(record,drafts,r,ids)
