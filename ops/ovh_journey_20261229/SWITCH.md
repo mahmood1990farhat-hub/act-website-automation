@@ -59,3 +59,15 @@ The first static scan of the API pre-start script reported a database category a
 The operator's first scan found a separate, absolute pre-start Python script, no literal reference to the current release and no migration keyword. It detected one ambiguous SQL operation, a read from a dynamic location and a possible write under /run. These findings do not establish a database change or safe restart. Keep the current hook unchanged.
 
 Use startup_review.py with hostname and the observed hook digest to distinguish quoted words, statement boundaries, recognised functions and local helper calls. This is a conservative lexical summary. It suppresses identifiers and argument values outside its fixed vocabulary. Unsupported syntax, side effects of functions, imports and dynamically composed queries may require private inspection. Do not treat a SELECT prefix or an empty list of detected keywords as proof of read-only behaviour. Do not run the hook to diagnose it.
+
+## Evidence update, 30 December 2026
+
+The operator's redacted static review showed one SELECT with a table privilege check. INSERT appeared only as a quoted value. The open call is on a get_connection result, consistent with a mail connection. A literal-derived status value goes to a runtime path. The target was absent at inspection. Preserve the original hook. Static analysis did not run the hook or verify indirect effects or runtime permissions.
+
+The operator reported that the scheduled server backup succeeded at 02:15 UTC and the Windows task started at 07:30 with exit code zero and no missed runs. The latest encrypted download matched the corresponding server archive by SHA-256. All checked units were active and the host reported zero failed units. This establishes transfer integrity for that archive. Retention rotation, decrypting that specific copy and full restoration remain unverified. Keep recovery details private. Take a fresh recovery checkpoint for any later approved switch.
+
+## Paired client and website acceptance
+
+The older driver parsers for trips and offers read cost. The backend draft filters that field from driver projections. The paired client draft reads driver_earnings as a string. Do not reintroduce the passenger fare as a fallback. Test missing earnings, an estimated offer and a completed ledger amount separately. Verify older installed versions and restrict incompatible access before switching driver traffic.
+
+Continue website acceptance against the existing public site for unchanged pages. Record the release tested. Keep candidate-only checks separate. Verify address selection, quote progression, payment in test mode, booking, single confirmation and PDF, admin assignment, authenticated passenger tracking, completed trip totals, cancellation, refund and support. Use the same approved test journey for related checks. Check both desktop and mobile browsers. A public baseline cannot establish candidate acceptance. No production switch, workflow activation or real booking is authorised by this record.
