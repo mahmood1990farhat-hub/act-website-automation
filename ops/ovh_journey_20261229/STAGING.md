@@ -1,4 +1,4 @@
-# Isolated OVH staging evidence, 29 December 2026
+# Isolated OVH staging evidence, 29–30 December 2026
 
 Owner-supplied terminal summaries, with private paths and identifiers omitted. The helper commits are distinct from the pinned application commits in README.md.
 
@@ -10,8 +10,16 @@ Owner-supplied terminal summaries, with private paths and identifiers omitted. T
 
 A duplicate pasted delimiter produced a shell warning after completion. Only one run appears in the supplied output. These results do not establish browser acceptance, real notifications, APK compatibility or production deployment.
 
-## Remaining rehearsal
+## 30 December 2026 — compatibility rehearsal passed
 
-Use the same staging arguments as backend-only mode with --compatibility instead. No previous review directory is required. The helper uses a fresh private cluster. It creates the schema with the previous code, seeds fictional data with a candidate test fixture before 0010, applies 0010 and checks driver list and detail views, passenger and admin serializer output and staff refresh rotation. It then runs the previous ORM against the upgraded schema, rolls back a test update and checks the candidate can still read the journey and held approach row. No down migration is used. This tests data compatibility only. Old driver responses must remain isolated during any actual rollback.
+The operator reported COMPATIBILITY_REHEARSAL_PASSED and STAGING_ONLY_COMPLETE from helper 5db3b1d970a4a1d37054c0a3fd925f19129997a7. The 12 backend files were verified and the isolated cluster stopped successfully.
 
-A separate browser acceptance pass, legacy client review, deployment switch plan and approval remain outstanding. The booking map branch is excluded. Preserve the runtime overrides and leave verified proximity off.
+- The previous schema was populated with a synthetic completed trip and ledger before trips.0010. The upgrade preserved the checked times, fare, assignment and net amount.
+- The candidate driver list and detail returned net earnings only for the fixture. The passenger and admin serializer contexts kept the fare. These contexts do not test authenticated passenger or admin pages. Staff refresh rotation and reuse rejection passed.
+- The previous ORM read the upgraded schema and performed an update inside a rolled-back transaction. The candidate then read the original values and the held approach record. No live service switch, database restore, down migration or production traffic was exercised.
+
+## Release checks still open
+
+- Compare the installed driver build with act-driver-app #24. The base 6b75817 reads cost on lists and offers. The candidate 7d6cac5 reads driver_earnings. Pair deployment and client testing to avoid a missing amount. Do not restore the passenger fare to driver responses for compatibility.
+- Validate authenticated website and mobile-browser behaviour, service routing, effective overrides, recovery and the release switch before live approval. Keep verified proximity off and external sends held. Leave the independent booking map branch out.
+- A service rollback must protect driver privacy. Keep driver traffic isolated if the prior version can expose fares. Do not automatically reverse 0010 or restore an older database.
