@@ -47,3 +47,9 @@ The operator reported successful baseline and overlay validation, four draft ove
 Run candidate_check.py with hostname, private bundle path, pinned bundle index digest and retained V3 review path. It verifies the indexed files and recorded service file hashes. The static startup classification records only broad categories, and never executes the startup hook. It mounts the V3 web directory read-only inside a temporary isolated service, checks local HTTP responses and stops the process. No Cloudflare, production domain, provider calls, credentials or live database are needed. A missing place identifier should return 400.
 
 These checks cannot establish browser hydration, language accuracy, authenticated flow, deployed build variables, backup recovery, live service compatibility or device acceptance. Do not promote the V3 disconnected build. Keep the branding draft separate. No deployment permission is implied.
+
+## Isolated HTTP result, 30 December 2026
+
+The operator reported that the package index and the four sets of service files still matched. The retained V3 build ran read-only in a private network. Both locale paths returned 200 with matching language tags, one static asset passed and the missing identifier check returned the expected 400. The temporary website stopped without activation. This covers HTTP responses only. It does not cover browser interaction or an authenticated journey.
+
+The first static scan of the API pre-start script reported a database category and a write category. Those names cover ambiguous calls. Use startup_review.py to distinguish literal SQL, management commands, file modes, console writes and unresolved expressions. This helper only parses the Python source. No raw code, environment values, command arguments or SQL are emitted. Review dynamic behaviour, imports and indirect side effects privately before authorising service changes. Matching call names alone cannot establish safety or prove a mutation.
