@@ -122,17 +122,17 @@ with transaction.atomic():
     with connection.cursor() as c:
         c.execute("SET LOCAL lock_timeout = '5s'")
         c.execute("SET LOCAL statement_timeout = '40s'")
-        c.execute("SELECT current_database(),inet_server_addr() IS NULL,has_schema_privilege(current_user,current_schema(),'CREATE'),has_table_privilege(current_user,'django_migrations','INSERT'),has_table_privilege(current_user,'trips_trip','REFERENCES')")
+        verify=sys.argv[1]=='verify'
+        c.execute("SELECT current_database(),inet_server_addr() IS NULL,current_schema(),current_user::regrole::oid,'trips_trip'::regclass::oid,(SELECT oid FROM pg_database WHERE datname=current_database())")
         row=c.fetchone()
-        ensure(row[:2]==('act1',True),'DB')
-        ensure(all(row[2:]),'DDL_PERMISSIONS')
-        c.execute("SELECT to_regclass('trips_pickupapproach') IS NULL")
-        ensure(c.fetchone()[0],'EXISTING_TABLE')
+        ensure(row[:3]==('act1',True,'public'),'DB')
+        c.execute("SELECT to_regclass('public.trips_pickupapproach') IS NOT NULL")
+        ensure(c.fetchone()[0]==verify,'TABLE')
     executor=MigrationExecutor(connection)
     executor.loader.check_consistent_history(connection)
     target=('trips','0010_pickup_approach')
     plan=executor.migration_plan(executor.loader.graph.leaf_nodes())
-    ensure([(m.app_label,m.name,b) for m,b in plan]==[(*target,False)],'PLAN')
+    ensure([(m.app_label,m.name,b) for m,b in plan]==([] if verify else [(*target,False)]),'PLAN')
     def verify_trip():
         trip=Trip.objects.select_related('driver_earning','company_revenue').get(id=39,status='completed',is_paid=True)
         earning=trip.driver_earning
@@ -141,16 +141,17 @@ with transaction.atomic():
                earning.net_amount+earning.commission_amount==trip.cost and
                earning.commission_amount==trip.company_revenue.amount,'LEDGERS')
     verify_trip()
-    if sys.argv[1]=='apply':
-        executor.migrate([target],plan=plan)
-        verify_trip()
-        ensure(target in MigrationExecutor(connection).loader.applied_migrations,'RECORD')
+    if verify:
+        ensure(target in executor.loader.applied_migrations,'RECORD')
         with connection.cursor() as c:
             c.execute('SELECT trip_id,observed_at,delivery_status FROM trips_pickupapproach LIMIT 0')
+            c.execute("SELECT has_table_privilege(current_user,'public.trips_pickupapproach','INSERT')")
+            ensure(c.fetchone()[0],'INSERT')
+print('R1_IDS',*row[3:])
 print('MIGRATION_OK')
 """
 
-def django(env,paths,apply=False):
+def django_read(env,paths,verify=False):
     account=pwd.getpwnam('act')
     clean={k:v for k,v in env.items() if not k.startswith(('NOTIFY_','WATCHDOG_','LISTEN_','INVOCATION_','JOURNAL_','SYSTEMD_'))}
     old=str(rel.OLD['backend'])
@@ -162,9 +163,8 @@ def django(env,paths,apply=False):
         require(any((Path(p)/'act_ovh.py').is_file() for p in parts),'settings context')
         clean['DJANGO_SETTINGS_MODULE']='act_ovh'
     clean['PWD']=paths['full-api']
-    if not apply:
-        clean['PGOPTIONS']=clean.get('PGOPTIONS','')+' -c default_transaction_read_only=on'
-    result=subprocess.run([PY,'-B','-c',DJANGO,'apply' if apply else 'plan'],cwd=paths['full-api'],
+    clean['PGOPTIONS']=clean.get('PGOPTIONS','')+' -c default_transaction_read_only=on'
+    result=subprocess.run([PY,'-B','-c',DJANGO,'verify' if verify else 'plan'],cwd=paths['full-api'],
                           user=account.pw_uid,group=account.pw_gid,extra_groups=os.getgrouplist('act',account.pw_gid),
                           env=clean,capture_output=True,timeout=90)
     if result.returncode or b'MIGRATION_OK' not in result.stdout:
@@ -174,6 +174,72 @@ def django(env,paths,apply=False):
             errors=re.findall(rb'^([A-Za-z.]+(?:Error|Exception|Denied)):',result.stderr,re.M)
             if errors: print('DJANGO_ERROR',errors[-1].decode())
         raise RuntimeError('migration refused')
+
+    ids=re.findall(rb'^R1_IDS ([0-9]+) ([0-9]+) ([0-9]+)$',result.stdout,re.M)
+    require(len(ids)==1,'database identity')
+    return tuple(map(int,ids[0]))
+
+def migration_sql(ids,apply):
+    # No application-generated SQL or role names cross the privilege boundary.
+    api,trip,db=ids
+    require(all(type(i) is int and 0<i<2**32 for i in ids),'database identity')
+    begin='BEGIN;' if apply else 'BEGIN READ ONLY;'
+    lock='LOCK TABLE public.django_migrations IN SHARE ROW EXCLUSIVE MODE;' if apply else ''
+    change="""
+        EXECUTE format('CREATE TABLE public.trips_pickupapproach (
+            trip_id %s NOT NULL PRIMARY KEY REFERENCES public.trips_trip(id)
+                DEFERRABLE INITIALLY DEFERRED,
+            observed_at timestamp with time zone NOT NULL,
+            delivery_status varchar(20) NOT NULL)', idtype);
+        EXECUTE format('ALTER TABLE public.trips_pickupapproach OWNER TO %I',owner_name);
+        REVOKE ALL ON TABLE public.trips_pickupapproach FROM PUBLIC;
+        EXECUTE format('GRANT SELECT, INSERT ON TABLE public.trips_pickupapproach TO %I',api_name);
+        INSERT INTO public.django_migrations(app,name,applied)
+            VALUES ('trips','0010_pickup_approach',CURRENT_TIMESTAMP);
+    """ if apply else ''
+    return f"""
+    {begin}
+    SET LOCAL search_path=pg_catalog;
+    SET LOCAL lock_timeout='5s';
+    SET LOCAL statement_timeout='40s';
+    {lock}
+    DO $r1$
+    DECLARE api_name name; owner_name name; idtype text;
+    BEGIN
+        SELECT rolname INTO STRICT api_name FROM pg_roles WHERE oid={api}::oid AND NOT rolsuper;
+        SELECT pg_get_userbyid(t.relowner) INTO STRICT owner_name
+          FROM pg_class t, pg_class m WHERE t.oid='public.trips_trip'::regclass
+          AND m.oid='public.django_migrations'::regclass AND t.relowner=m.relowner;
+        SELECT format_type(atttypid,atttypmod) INTO STRICT idtype FROM pg_attribute
+          WHERE attrelid='public.trips_trip'::regclass AND attname='id' AND NOT attisdropped;
+        IF current_database()<>'act1' OR inet_server_addr() IS NOT NULL
+           OR (SELECT oid FROM pg_database WHERE datname=current_database())<>{db}::oid
+           OR 'public.trips_trip'::regclass::oid<>{trip}::oid
+           OR NOT has_table_privilege({api}::oid,'public.trips_trip','SELECT')
+           OR idtype NOT IN ('bigint','integer')
+           OR to_regclass('public.trips_pickupapproach') IS NOT NULL
+           OR (SELECT count(*) FROM public.django_migrations WHERE app='trips')<>9
+           OR NOT EXISTS(SELECT FROM public.django_migrations WHERE app='trips' AND name='0009_journey_timestamps')
+           OR EXISTS(SELECT FROM public.django_migrations WHERE app='trips' AND name='0010_pickup_approach')
+        THEN RAISE EXCEPTION 'R1 baseline changed'; END IF;
+        {change}
+    END;
+    $r1$;
+    COMMIT;
+    """
+
+def django(env,paths,apply=False):
+    ids=django_read(env,paths)
+    sql=migration_sql(ids,apply)
+    try:
+        runner(['/usr/sbin/runuser','-u','postgres','--','/usr/bin/psql','--cluster','15/act',
+                '-X','-qAt','-v','ON_ERROR_STOP=1','-d','act1','-f','-'],
+               cwd='/',env={'PATH':'/usr/bin:/bin'},input=sql.encode(),timeout=65)
+    except subprocess.CalledProcessError:
+        raise RuntimeError('0010 database guard or transaction failed') from None
+    if apply:
+        mark('0010_COMMITTED')
+        require(django_read(env,paths,True)==ids,'post-migration identity')
 
 def copy_release(paths,raw,entries,web):
     roots={'backend':Path(paths['full-api']),'web':Path(paths['dev-web'])}

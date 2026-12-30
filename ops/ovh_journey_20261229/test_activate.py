@@ -62,3 +62,32 @@ class Activation(unittest.TestCase):
             self.assertTrue(a.probe(self.routes))
         with patch.object(a,'runner',return_value=b'{}\n200'):
             self.assertFalse(a.probe(self.routes))
+
+class MigrationBoundary(unittest.TestCase):
+    def test_read_only_plan(self):
+        sql=a.migration_sql((10,20,30),False)
+        self.assertIn('BEGIN READ ONLY',sql)
+        for text in ('LOCK TABLE','CREATE TABLE','GRANT ','INSERT INTO'):
+            self.assertNotIn(text,sql)
+        self.assertNotIn('executor.migrate(',a.DJANGO)
+
+    def test_atomic_table_only(self):
+        sql=a.migration_sql((10,20,30),True)
+        self.assertTrue(sql.strip().startswith('BEGIN;'))
+        self.assertTrue(sql.strip().endswith('COMMIT;'))
+        self.assertEqual(sql.count('CREATE TABLE'),1)
+        self.assertEqual(sql.count('GRANT '),1)
+        self.assertIn('GRANT SELECT, INSERT ON TABLE public.trips_pickupapproach TO %I',sql)
+        self.assertLess(sql.index('CREATE TABLE'),sql.index('INSERT INTO public.django_migrations'))
+
+    def test_numeric_ids_only(self):
+        for value in ('1;','1',True,-1,0,2**32):
+            with self.assertRaises(RuntimeError):
+                a.migration_sql((value,20,30),True)
+
+    def test_post_check(self):
+        with patch.object(a,'django_read',side_effect=[(1,2,3),(1,2,4)]),patch.object(a,'runner') as run:
+            with self.assertRaisesRegex(RuntimeError,'identity'):
+                a.django({}, {}, True)
+            self.assertIn('15/act',run.call_args.args[0])
+            self.assertIn(b'CREATE TABLE',run.call_args.kwargs['input'])
