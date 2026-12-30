@@ -1,4 +1,5 @@
 "use client";
+import { fareText, pence } from "@/lib/passenger-fare";
 import { customerPaymentError, runtimeText } from "@/lib/customer-runtime";
 
 import {
@@ -73,6 +74,7 @@ export default function CheckoutForm({
   locale?: Locale;
 }) {
   const stripe = useStripe();
+  const paymentPence = pence(bookingTotal);
   const elements = useElements();
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
@@ -252,7 +254,7 @@ export default function CheckoutForm({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!stripe || !elements || paymentCaptured) return;
+    if (!stripe || !elements || paymentCaptured || !paymentPence) return;
 
     setLoading(true);
     setErrorMsg("");
@@ -408,10 +410,12 @@ export default function CheckoutForm({
           <div className="w-full">
             <Button
               type="submit"
-              disabled={!isFormValid || loading || paymentCaptured}
-              className="w-full text-lg p-6 cursor-pointer"
+              disabled={!isFormValid || loading || paymentCaptured || !paymentPence}
+              className="w-full h-auto text-lg p-4 cursor-pointer"
             >
-              {loading ? <div><MoneyCountingHand/></div>: trans.form.button}
+              {loading ? <div><MoneyCountingHand/></div> : (
+                <span className="whitespace-normal">{trans.form.button} <bdi>{paymentPence ? fareText(paymentPence, locale) : "—"}</bdi></span>
+              )}
             </Button>
           </div>
         </div>

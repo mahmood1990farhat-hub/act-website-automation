@@ -1,3 +1,4 @@
+import { fareSummary, fareText, matchesQuote } from "@/lib/passenger-fare";
 import { runtimeText } from "@/lib/customer-runtime";
 import { LANGUAGE_CHANGE_EVENT } from "@/lib/booking-language-draft";
 import { customerText } from "@/lib/customer-text";
@@ -60,12 +61,8 @@ type typeProps = {
 		flightDetails: FlightDetailsForm;
 		additionalRequirements: AdditionalRequirementsForm;
 		cartype?: number;
-		cost: number | undefined;
-		transfer_fare?: number;
-		min_adjustment?: number;
 		airport_vat?: number;
 		airport_access_fee?: number;
-		regular_vat?: number;
 		total_cost?: number;
 		trip_duration_minutes?: number;
 	};
@@ -89,7 +86,7 @@ export default function ModernConfirmFlightDetails({
 }: typeProps) {
 	const [token, setToken] = useState<string | undefined>();
 	const [isLoading, setIsLoading] = useState(false);
-  const [paymentError, setPaymentError] = useState("");
+  const [paymentError, setPaymentError] = useState<"" | "quoteChanged" | "paymentStartFailed">("");
   useEffect(() => {
     if (!isLoading) return;
     const block = (event: Event) => {
@@ -115,11 +112,8 @@ export default function ModernConfirmFlightDetails({
 	const dropoff =
 		data.routePoints.find((r) => r.type === "dropoff")?.point?.description ||
 		"-";
-	const transferFare =
-		data.transfer_fare ?? (data.cost ?? 0) + (data.min_adjustment ?? 0);
-	const vat = data.regular_vat || 0;
-	const airportAccessFee = data.airport_access_fee ?? data.airport_vat ?? 0;
-	const totalCost = data.total_cost;
+	const fare = fareSummary(data.total_cost, data.airport_access_fee ?? data.airport_vat, data.numberOfPassengers);
+
 
 	// Arabic text alternatives
 	const texts = {
@@ -142,14 +136,12 @@ export default function ModernConfirmFlightDetails({
 		smallLuggage: isRTL ? "حقائب صغيرة" : customerText(locale, "Small Luggage"),
 		largeLuggage: isRTL ? "حقائب كبيرة" : customerText(locale, "Large Luggage"),
 		vehicleType: isRTL ? "نوع المركبة" : customerText(locale, "Vehicle Type"),
-		baseCost: trans.Confir_flight_details.transfer_fare,
-		airportVAT: trans.Confir_flight_details.airport_access_fee,
-		regularVAT: trans.Confir_flight_details.vat_20,
 		totalCost: trans.Confir_flight_details.total_price,
 		routeMap: isRTL ? "خريطة المسار" : customerText(locale, "Route Map"),
 	};
 
 	const onSubmit = async () => {
+		if (!fare || isLoading || paymentError === "quoteChanged") return;
     setPaymentError("");
 		setIsLoading(true);
 		const stop_points = data.routePoints
@@ -250,13 +242,16 @@ export default function ModernConfirmFlightDetails({
 				},
 			});
 			setIsLoading(false);
-			// The API returns client_secret in the response
+			if (!res.client_secret || !matchesQuote(data.total_cost, res.price_breakdown?.total_cost)) {
+				setPaymentError("quoteChanged");
+				return;
+			}
 			setClientSecret(res.client_secret);
-			setPaymentTotal(res.price_breakdown?.total_cost ?? data.total_cost ?? 0);
+			setPaymentTotal(fare.total / 100);
 			setStep(8);
 		} catch (error) {
 			console.error(error);
-      setPaymentError(runtimeText(locale, "paymentStartFailed"));
+      setPaymentError("paymentStartFailed");
 			setIsLoading(false);
 		}
 	};
@@ -275,7 +270,6 @@ export default function ModernConfirmFlightDetails({
 				</p>
 			</div>
 
-			{paymentError && <p role="alert" className="mb-4 text-red-300">{paymentError}</p>}
       {/* Back Button */}
 			<div className="mb-6">
 				<Button
@@ -669,36 +663,10 @@ export default function ModernConfirmFlightDetails({
 							</CardTitle>
 						</CardHeader>
 						<CardContent className="space-y-4">
-							<div className="space-y-3">
-								<div className={`flex justify-between items-center`}>
-									<span className="text-white/80">{texts.baseCost}</span>
-									<span className="text-white font-semibold">
-										£{Number(transferFare).toFixed(2)}
-									</span>
-								</div>
-
-							
-
-								{vat > 0 && (
-									<div className={`flex justify-between items-center`}>
-										<span className="text-white/80">{texts.regularVAT}</span>
-										<span className="text-white font-semibold">
-											£{vat.toFixed(2)}
-										</span>
-									</div>
-								)}
-
-								{airportAccessFee > 0 && (
-									<div className={`flex justify-between items-center`}>
-										<span className="text-white/80">{texts.airportVAT}</span>
-										<span className="text-white font-semibold">
-											£{airportAccessFee.toFixed(2)}
-										</span>
-									</div>
-								)}
-
-							</div>
-
+							<p className="text-white/80">{runtimeText(locale, "vehicleTotal")}</p>
+							{fare?.includedAirport && (
+								<p>{runtimeText(locale, "includedAirport")} <bdi>{fareText(fare.includedAirport, locale)}</bdi></p>
+							)}
 							<Separator className="bg-white/20" />
 
 							<div className={`flex justify-between items-center`}>
@@ -709,18 +677,24 @@ export default function ModernConfirmFlightDetails({
 									variant="secondary"
 									className="bg-[#ffd100] text-[#2D2E2E] font-bold text-lg sm:text-xl px-3 py-2"
 								>
-									£{totalCost?.toFixed(2)}
+									<bdi>{fare ? fareText(fare.total, locale) : "—"}</bdi>
 								</Badge>
 							</div>
 						</CardContent>
 					</Card>
 
 					{/* Action Buttons */}
+					{(paymentError || !fare) && (
+						<div role="alert" className="text-white">
+							<p>{runtimeText(locale, paymentError || "quoteChanged")}</p>
+							<button type="button" className="underline text-yellow-300" onClick={editDatelis}>{runtimeText(locale, "newQuote")}</button>
+						</div>
+					)}
 					<div className="space-y-4">
 						<Button
 							onClick={onSubmit}
-							disabled={isLoading}
-							className="w-full bg-[#ffd100] hover:bg-[#ffd100]/90 text-[#2D2E2E] font-bold py-6 text-base sm:text-lg shadow-xl transition-all duration-300 cursor-pointer"
+							disabled={isLoading || !fare || paymentError === "quoteChanged"}
+							className="w-full bg-[#ffd100] hover:bg-[#ffd100]/90 text-[#2D2E2E] font-bold h-auto whitespace-normal py-4 text-base sm:text-lg shadow-xl transition-all duration-300 cursor-pointer"
 						>
 							{isLoading ? (
 								<div className="flex items-center gap-2">
@@ -730,7 +704,7 @@ export default function ModernConfirmFlightDetails({
 							) : (
 								<div className="flex items-center gap-2">
 									<CheckCircle className="w-5 h-5" />
-									{texts.confirm}
+									{texts.confirm} {fare && <bdi>{fareText(fare.total, locale)}</bdi>}
 								</div>
 							)}
 						</Button>

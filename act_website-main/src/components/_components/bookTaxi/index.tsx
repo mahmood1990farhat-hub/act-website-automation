@@ -394,6 +394,7 @@ export default function BookTaxi({ home, locale, auth, policy_and_terms }: typeP
                 </div>
               ) : step === 2 ? (
                 <ChooseCar
+                  passengerCount={formDetails.adults + formDetails.children + formDetails.infants}
                   selectedCar={SelectedCar}
                   setSelectedCar={(data) => setSelectedCar(data)}
                   locale={locale}
@@ -467,16 +468,10 @@ export default function BookTaxi({ home, locale, auth, policy_and_terms }: typeP
                       : "",
                       carImage: SelectedCar ? SelectedCar.icon_url : "",
                     cartype: SelectedCar?.id,
-                    cost: SelectedCar ? SelectedCar.base_trip_cost : undefined,
-                    transfer_fare: SelectedCar?.transfer_fare,
-                    min_adjustment: SelectedCar?.min_adjustment,
                     airport_vat: SelectedCar
                       ? SelectedCar.airport_vat
                       : undefined,
                     airport_access_fee: SelectedCar?.airport_access_fee,
-                    regular_vat: SelectedCar
-                      ? SelectedCar.regular_vat
-                      : undefined,
                     total_cost: SelectedCar
                       ? SelectedCar.total_cost
                       : undefined,
@@ -493,7 +488,7 @@ export default function BookTaxi({ home, locale, auth, policy_and_terms }: typeP
                   <PaymentDsetails
                     policy_and_terms={policy_and_terms}
                     clientSecret={clientSecret}
-                    bookingTotal={paymentTotal ?? SelectedCar?.total_cost ?? 0}
+                    bookingTotal={paymentTotal ?? 0}
                     currency="GBP"
                     trans={home.Payments_details}
                     nextStep={() => setStep(9)}
