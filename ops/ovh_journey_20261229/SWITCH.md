@@ -23,3 +23,11 @@ Drain traffic and in-flight tasks. Record timer and worker states. Pause affecte
 ## Recovery triggers and sequence
 
 Stop on unexpected migrations, startup or asset failures, privacy leaks, lost authentication, wrong totals, routing drift or duplicate worker activity. Isolate affected traffic and senders. Remove only the newly introduced switch overrides, restore any specifically approved routing change, reload systemd and return affected services to recorded paths and states. Leave the additive table intact. Recheck the old release and protect driver traffic if it would expose fares. Never replay a queue or overwrite bookings with a backup during routine rollback. The staging rehearsal covered ORM compatibility only. Verify service recovery separately.
+
+## Public origin review, 30 December
+
+The operator reported that cf-origin listens on 443. Static hints route the root and two API locations to dev-web. A third API location, admin and WebSockets point to full-api. The migrated website source includes two Next handlers for places and place-details. Verify their location names before relying on this mapping. This does not establish Cloudflare routing or real authenticated requests. The public English homepage rendered, and empty quote submission displayed required-field errors. The independent branding fix in #128 is excluded from this release.
+
+Plan only full-api, full-confirm, schedule and dev-web as the initial coordinated set. The confirmation worker and schedule job share the backend code. Each backend requires WorkingDirectory and a single exact PYTHONPATH segment replacement. Preserve other segments in order. The website requires WorkingDirectory only subject to startup and mount review. Leave cf-origin and the other units unchanged. The 8443 edge includes another file, and private upstreams remain unknown. Check whether either can serve users or write the same data before a live switch. Avoid any old driver-facing route exposing fares.
+
+Run routes.py --plan with the expected hostname to validate the proposed overrides in memory. This is a preview with placeholder destinations. It never creates service files, changes traffic or reloads units. Review all startup helpers and verify the real candidate paths before deployment.

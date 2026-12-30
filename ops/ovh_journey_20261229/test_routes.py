@@ -1,7 +1,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import unittest
-from routes import summarize, scan, route_key
+from routes import preview, startup, summarize, scan, route_key
 
 
 class RouteChecks(unittest.TestCase):
@@ -22,10 +22,26 @@ class RouteChecks(unittest.TestCase):
         with redirect_stdout(output):
             scan(config,{'unix:/run/private':{'full-api'},'8080':{'dev-web'}},'/old','/site')
         result = output.getvalue()
-        for value in ('api full-api','ws full-api','root dev-web','other unknown'):
+        for value in ('api-root full-api','ws full-api','root dev-web','other unknown'):
             self.assertIn(value,result)
         for private in ('private','hidden','variable','8080'):
             self.assertNotIn(private,result)
+
+    def test_preview(self):
+        value = preview('schedule','/previous','/candidate','KEY=secret PYTHONPATH=/cfg:/previous:/other')
+        self.assertEqual(value,'[Service]\nWorkingDirectory=/candidate\nEnvironment="PYTHONPATH=/cfg:/candidate:/other"\n')
+        self.assertNotIn('Environment',preview('dev-web','/old','/candidate','TOKEN=private'))
+        for bad in ('PYTHONPATH=/previous:/previous','PYTHONPATH=/previous/bin','OTHER=/previous'):
+            with self.assertRaises(ValueError):
+                preview('full-api','/previous','/candidate',bad)
+
+    def test_exact_handlers(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            scan('location = /api/places {proxy_pass http://localhost:8080;} location /api/place-details/ {proxy_pass http://localhost:8080;}',{'8080':{'dev-web'}},'/old','/site')
+        self.assertIn('places dev-web',output.getvalue())
+        self.assertIn('place-details dev-web',output.getvalue())
+        self.assertEqual(startup('{ path=/bin/mkdir ; argv[]=hidden }'),'mkdir')
 
     def test_remote(self):
         self.assertNotEqual(route_key('https://external.invalid:443'),'443')

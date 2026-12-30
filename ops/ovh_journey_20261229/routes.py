@@ -83,6 +83,10 @@ def scan(data, peers, base, build):
                 role = next((tag for tag in ('api','ws','_next','static','media','admin')
                              if uri.startswith('/'+tag+'/') or uri=='/'+tag),
                             'root' if uri=='/' else 'other')
+                if uri.rstrip('/') in ('/api/places','/api/place-details'):
+                    role = uri.rstrip('/').split('/')[-1]
+                elif uri in ('/api','/api/'):
+                    role = 'api-root'
             stack.append(role)
         elif sep == '}':
             if len(stack)>1:
@@ -107,6 +111,63 @@ def nginx(unit):
     if not any(p.is_relative_to(root) for root in ('/etc','/run','/srv/act')) or not p.is_file() or p.stat().st_size>2000000:
         return None
     return p.read_text(errors='replace')
+
+
+def preview(unit, old, new, env):
+    # Render in memory only. No daemon operations and no .conf output.
+    if not re.fullmatch(r'/[a-zA-Z0-9_./-]+',new):
+        raise ValueError('unsafe path')
+    result = '[Service]\nWorkingDirectory='+new+'\n'
+    entries = shlex.split(env)
+    if unit in BACK:
+        values = [s.partition('=')[2] for s in entries if s.startswith('PYTHONPATH=')]
+        if len(values)!=1 or any(old in s and not s.startswith('PYTHONPATH=') for s in entries):
+            raise ValueError('environment drift')
+        parts = values[0].split(':')
+        if parts.count(old)!=1 or values[0].count(old)!=1 or not all(
+                re.fullmatch(r'/[a-zA-Z0-9_./-]+',x) for x in parts):
+            raise ValueError('path drift')
+        parts[parts.index(old)] = new
+        result += 'Environment="PYTHONPATH='+':'.join(parts)+'"\n'
+    elif unit not in WEB or any(old in x for x in entries):
+        raise ValueError('unexpected unit')
+    return result
+
+
+def startup(pre):
+    if not pre:
+        return 'none'
+    names = re.findall(r'path=([^ ;}]+)',pre)
+    known = {'mkdir','install','chown','chmod','rm','test','true','sleep','ln',
+             'bash','sh','python','python3','node','env','systemd-tmpfiles','cp','touch'}
+    return ','.join(Path(n).name if Path(n).name in known else 'custom' for n in names) or 'other'
+
+
+def plan(host):
+    if socket.gethostname()!=host or os.geteuid()!=0:
+        raise SystemExit('STOP host or user')
+    targets = ('full-api','full-confirm','schedule','dev-web')
+    for unit in targets:
+        old = show(unit,'WorkingDirectory')
+        parent = '/srv/act/backend/releases/' if unit in BACK else '/srv/act/website/build-'
+        if not old.startswith(parent):
+            raise SystemExit('STOP changed layout')
+        env = show(unit,'Environment')
+        snippet = preview(unit,old,parent+'PREVIEW_ONLY',env)
+        pre = show(unit,'ExecStartPre')
+        print('PROPOSED',unit,'directives',len(snippet.splitlines())-1,'startup',startup(pre),
+              'environment_files',bool(show(unit,'EnvironmentFiles')),
+              'override_collision', 'zz-act-journey' in show(unit,'DropInPaths'),
+              'path_in_command',any(old in show(unit,k) for k in ('ExecStart','ExecStartPre','ExecStop')))
+    data = nginx('cf-origin')
+    if not data:
+        raise SystemExit('STOP origin unavailable')
+    scan(data,endpoints(),show('full-api','WorkingDirectory'),show('dev-web','WorkingDirectory'))
+    build = Path(show('dev-web','WorkingDirectory'))
+    for name in ('places','place-details'):
+        print('HANDLER',name,'source',(build/'src/app/api'/name/'route.ts').is_file(),
+              'compiled',(build/'.next/server/app/api'/name/'route.js').is_file())
+    print('PLAN_ONLY_NO_ACTIVATION')
 
 
 def main(host):
@@ -142,6 +203,9 @@ def main(host):
 
 if __name__ == '__main__':
     try:
-        main(*sys.argv[1:])
+        if sys.argv[1:2] == ['--plan']:
+            plan(*sys.argv[2:])
+        else:
+            main(*sys.argv[1:])
     except Exception as exc:
         sys.exit('STOP '+type(exc).__name__)
