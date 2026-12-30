@@ -231,7 +231,7 @@ export default function Footer({ footer ,faqs ,terms ,privacyPolicy, locale = "e
           {footer.registeredCompany || "Registered Company: Farhat Trading Solutions Ltd"}
         </h1>
         <h2 className="text-xs">
-          {(footer.copyright || "All Copyright © {year} Airport taxi Transfer Company").replace(
+          {(footer.copyright || "© {year} Airport & City Transfer. All rights reserved.").replace(
             "{year}",
             String(new Date().getFullYear())
           )}

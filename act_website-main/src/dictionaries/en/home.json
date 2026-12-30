@@ -262,7 +262,7 @@
       },
       {
         "title": "Book Your Ride Today",
-        "text": "Visit our website now ATG to book your private hire airport transfer. Start your adventure the right way!"
+        "text": "Book your airport transfer with ACT. Choose your pickup and destination to get a price."
       }
     ]
   },
@@ -322,7 +322,7 @@
     },
     "logoAlt": "Airport & City Transfer logo",
     "registeredCompany": "Registered Company: Farhat Trading Solutions Ltd",
-    "copyright": "All Copyright © {year} Airport taxi Transfer Company"
+    "copyright": "© {year} Airport & City Transfer. All rights reserved."
   },
   "policy_and_terms": {
     "policy": {
