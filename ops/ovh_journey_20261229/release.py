@@ -190,15 +190,57 @@ def schema_check():
           'TRIP39_OK',fields[6]=='1','SAME_TABLE_OWNER',fields[7]=='t')
     return fields==['on','t','9','t','t','0','1','t']
 
+def reuse(folder):
+    out=Path(folder)
+    check(re.fullmatch(r'/var/tmp/act-r1-[a-z0-9_]{8}',folder) and out.resolve(strict=True)==out
+          and out.is_dir() and out.stat().st_uid==0 and out.stat().st_mode & 0o077==0,'private R1 path')
+    for rel in ('backend','root/work/web','root/work/web/.next/static','mock-systemd'):
+        p=out/rel
+        check(p.resolve(strict=True)==p and p.is_dir(),'candidate directory')
+    check(not os.path.lexists(out/'receipt.json'),'already recorded')
+    return out
+
+def build_digest(base):
+    # Record build outputs independently of the operational readiness check.
+    digest=hashlib.sha256()
+    for p in sorted(base.rglob('*')):
+        rel=p.relative_to(base)
+        if rel.parts[0]=='cache':
+            continue
+        check(not p.is_symlink(),'linked build artifact')
+        if p.is_dir():
+            continue
+        check(p.is_file(),'unexpected build artifact')
+        digest.update(os.fsencode(rel)+bytes(1))
+        with p.open('rb') as f:
+            digest.update(hashlib.file_digest(f,'sha256').digest())
+    return digest.hexdigest()
+
+def record_candidate(out,receipt,ready):
+    # A build record alone must never clear a service switch.
+    name='receipt.json' if ready else 'candidate-only.json'
+    encoded=json.dumps(receipt,sort_keys=True).encode()
+    path=out/name
+    if os.path.lexists(path):
+        check(not path.is_symlink() and path.is_file() and path.read_bytes()==encoded,'receipt drift')
+    else:
+        with path.open('xb') as stream:
+            stream.write(encoded)
+    check(ready,'database preconditions')
+    print('R1_RECEIPT',sha(encoded))
+    print('R1_BUILT_AND_CHECKED_NO_ACTIVATION')
+
 def main():
     global phase
     check(os.getuid()==0 and socket.gethostname()=='vps-746cb6a8','host or user')
     os.umask(0o077)
     check(BUNDLE.resolve()==BUNDLE and BUNDLE.stat().st_uid==0 and BUNDLE.stat().st_mode&0o077==0,'private bundle')
     check(shutil.disk_usage(BUNDLE).free>8*1024**3,'space')
-    out=Path(tempfile.mkdtemp(prefix='act-r1-',dir='/var/tmp'))
+    resume=len(sys.argv)==3 and sys.argv[1]=='--resume'
+    check(resume or len(sys.argv)==1,'arguments')
+    out=reuse(sys.argv[2]) if resume else Path(tempfile.mkdtemp(prefix='act-r1-',dir='/var/tmp'))
     print('PRIVATE_R1',out,flush=True)
-    b,c,s,r=[helper(n,out) for n in TOOLS]
+    b,c,s,r=[helper(n,out,local=resume) for n in TOOLS]
     record,entries=c.package(BUNDLE,INDEX)
     c.service_check(record)
     raw,_=b.validated(BUNDLE,OLD)
@@ -211,7 +253,7 @@ def main():
         check(proposed==(BUNDLE/('act-'+unit+'.proposed')).read_text() and
               previous==(BUNDLE/('act-'+unit+'.before')).read_text(),'override drift')
     scratch=out/'mock-systemd'
-    scratch.mkdir()
+    scratch.mkdir(exist_ok=resume)
     drafts={u:c.read(BUNDLE/('act-'+u+'.proposed')) for u in record}
     switch_files(scratch,drafts)
     switch_files(scratch,drafts,True)
@@ -233,15 +275,19 @@ def main():
     phase='private copy'
     jail=out/'root'
     web=jail/'work/web'
-    web.parent.mkdir(parents=True)
     roots={'backend':out/'backend','web':web}
-    modules=s.dependency_root(OLD['web'],OLD['web'].parent)
-    check(not s.copy_sources(OLD['web'],web,False,modules),'web omissions')
-    shutil.copytree(OLD['backend'],roots['backend'],symlinks=True,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-    overlay(raw,entries,roots)
-    print('R1_OVERLAY_VERIFIED',len(entries),flush=True)
-    phase='build'
-    build(jail,values,out/'candidate_check.py')
+    if resume:
+        check(c.read(web/'.next/BUILD_ID').strip(),'missing build')
+        print('REUSING_PRIVATE_BUILD')
+    else:
+        web.parent.mkdir(parents=True)
+        modules=s.dependency_root(OLD['web'],OLD['web'].parent)
+        check(not s.copy_sources(OLD['web'],web,False,modules),'web omissions')
+        shutil.copytree(OLD['backend'],roots['backend'],symlinks=True,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+        overlay(raw,entries,roots)
+        print('R1_OVERLAY_VERIFIED',len(entries),flush=True)
+        phase='build'
+        build(jail,values,out/'candidate_check.py')
     phase='verification'
     fresh,newused=public_parity(web,values)
     print('PUBLIC_KEYS_MATCH',keys==fresh,'SETTINGS_MATCH',used==newused,'MAP_KEY_PRESENT',any(k.startswith(b'AIza') for k in fresh))
@@ -252,12 +298,13 @@ def main():
         check(sha(c.read(roots[area]/rel))==expected,'post-build drift')
     c.service_check(record)
     b.validated(BUNDLE,OLD)
-    check(ready,'database preconditions')
     receipt={'index':INDEX,'build':sha(c.read(web/'.next/BUILD_ID')),'files':entries}
-    encoded=json.dumps(receipt,sort_keys=True).encode()
-    (out/'receipt.json').write_bytes(encoded)
-    print('R1_RECEIPT',sha(encoded))
-    print('R1_BUILT_AND_CHECKED_NO_ACTIVATION')
+    digest=build_digest(web/'.next')
+    print('R1_BUILD_DIGEST',digest,flush=True)
+    candidate=out/'candidate-only.json'
+    if os.path.lexists(candidate):
+        check(c.read(candidate)==json.dumps(dict(receipt,outputs=digest),sort_keys=True).encode(),'candidate drift')
+    record_candidate(out,dict(receipt,outputs=digest),ready)
 
 if __name__=='__main__':
     try:
