@@ -46,7 +46,7 @@ SQL_EFFECTS=set("""INSERT DELETE UPDATE ALTER DROP TRUNCATE CREATE GRANT REVOKE
 SQL_SAFE=set("""SELECT SHOW CURRENT_DATABASE CURRENT_SCHEMA CURRENT_SCHEMAS CURRENT_USER
  CURRENT_ROLE CURRENT_SETTING SESSION_USER USER HAS_TABLE_PRIVILEGE HAS_DATABASE_PRIVILEGE
  HAS_SCHEMA_PRIVILEGE HAS_SEQUENCE_PRIVILEGE HAS_COLUMN_PRIVILEGE HAS_FUNCTION_PRIVILEGE
- PG_HAS_ROLE PG_IS_IN_RECOVERY PG_CATALOG VERSION COUNT EXISTS FROM WHERE AND OR NOT
+ INET_SERVER_ADDR INET_CLIENT_ADDR INET_SERVER_PORT PG_BACKEND_PID PG_HAS_ROLE PG_IS_IN_RECOVERY PG_CATALOG VERSION COUNT EXISTS FROM WHERE AND OR NOT
  IS AS TRUE FALSE NULL COALESCE TO_REGCLASS PG_DATABASE PG_ROLES LIMIT CASE WHEN THEN
  ELSE END IN WITH CAST PG_NAMESPACE POSTGIS_VERSION POSTGIS_FULL_VERSION""".split())
 TOKEN=re.compile(r"""(?P<space>\s+)|(?P<comment>--[^\n]*|/\*.*?\*/)|
@@ -212,10 +212,94 @@ def classify(call,aliases):
     return 'unclassified'
 
 
+def flow(tree):
+    """Show expression provenance using only fixed labels and anonymous IDs."""
+    known=BASIC|EFFECT|WRITES|MUTATE|set("""
+        os sys pathlib django settings environ environb connection connections
+        get_connection execute open check check_settings send_messages
+        get_backend ping cache caches get_redis_connection get_client client
+        get_connection_params get_host isfile isdir is_symlink readable
+        getenv getuid getgid getcwd getpid access path joinpath parent
+        argv stdin stdout stderr socket gethostname os_path abspath realpath
+        json dumps loads read readlines read_bytes read_text strip splitlines
+        append extend keys values items count exists get_connection_class
+        DATABASES MEDIA_ROOT STATIC_ROOT BASE_DIR EMAIL_HOST EMAIL_PORT
+        EMAIL_BACKEND EMAIL_USE_SSL EMAIL_USE_TLS DEBUG ALLOWED_HOSTS
+        CACHES INSTALLED_APPS SECRET_KEY DEFAULT_FROM_EMAIL
+        FIREBASE_CREDENTIALS GOOGLE_APPLICATION_CREDENTIALS
+        STRIPE_SECRET_KEY STRIPE_PUBLISHABLE_KEY
+    """.split())
+    names={}
+    def label(name):
+        if name in known:
+            return name
+        return names.setdefault(name,'v'+str(len(names)+1))
+    def fmt(x):
+        if isinstance(x,ast.Name):
+            return label(x.id)
+        if isinstance(x,ast.Attribute):
+            return fmt(x.value)+'.'+label(x.attr)
+        if isinstance(x,ast.Constant):
+            if isinstance(x.value,str):
+                return '<'+scope(x)+'>' if x.value.startswith('/') else '<text>'
+            return '<literal>'
+        if isinstance(x,ast.Subscript):
+            return fmt(x.value)+'[key]'
+        if isinstance(x,ast.Call):
+            if isinstance(x.func,ast.Attribute) and x.func.attr=='execute':
+                return fmt(x.func)+'(SQL)'
+            return fmt(x.func)+'('+','.join(fmt(a) for a in x.args)+''.join(
+                ',kw='+fmt(k.value) for k in x.keywords)+')'
+        if isinstance(x,ast.JoinedStr):
+            return 'formatted('+','.join(fmt(v.value) for v in x.values if isinstance(v,ast.FormattedValue))+')'
+        if isinstance(x,ast.expr):
+            return type(x).__name__+'('+','.join(fmt(c) for c in ast.iter_child_nodes(x)
+                if isinstance(c,ast.expr))+')'
+        return '?'
+    for n in sorted(ast.walk(tree),key=lambda x:getattr(x,'lineno',0)):
+        if isinstance(n,ast.Assign):
+            desc=','.join(fmt(t) for t in n.targets)+' <- '+fmt(n.value)
+        elif isinstance(n,ast.FunctionDef):
+            desc='function '+label(n.name)
+        elif isinstance(n,(ast.If,ast.Assert)):
+            desc='condition '+fmt(n.test)
+        elif isinstance(n,ast.Raise):
+            desc='raise'
+        elif isinstance(n,ast.Return):
+            desc='return '+fmt(n.value)
+        elif isinstance(n,ast.With):
+            desc='with '+','.join(fmt(i.context_expr) for i in n.items)
+        elif isinstance(n,ast.Expr):
+            desc=fmt(n.value)
+        elif isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='write_text':
+            target=n.func.value
+            if isinstance(target,ast.Call) and target.args and isinstance(target.func,ast.Name) and target.func.id=='Path':
+                raw=literal(target.args[0])
+                if raw and raw.startswith('/run/') and '..' not in Path(raw).parts:
+                    # Report metadata only, never read the payload.
+                    import stat
+                    p=Path(raw)
+                    if p.parent.resolve().is_relative_to('/run'):
+                        try:
+                            info=p.lstat()
+                        except FileNotFoundError:
+                            print('RUNTIME_TARGET absent')
+                        else:
+                            print('RUNTIME_TARGET regular',stat.S_ISREG(info.st_mode),
+                                  'symlink',stat.S_ISLNK(info.st_mode),
+                                  'group_read',bool(info.st_mode & 0o040),
+                                  'other_read',bool(info.st_mode & 0o004))
+            continue
+        else:
+            continue
+        print('FLOW',n.lineno,desc[:320])
+
+
 def inspect_source(src,base):
     tree=ast.parse(src)
     aliases={a.asname:a.name for n in ast.walk(tree) if isinstance(n,ast.ImportFrom)
              for a in n.names if a.asname}
+    flow(tree)
     explain(tree,aliases)
     counts=Counter()
     details=[]

@@ -56,5 +56,28 @@ class Startup(unittest.TestCase):
         self.assertNotIn('private',buf.getvalue())
 
 
+
+    def test_flow_privacy(self):
+        src=b"""def private_assert(private_arg):
+    if not private_arg: raise RuntimeError('private message')
+private_assert(settings.private_key.startswith('private prefix'))
+with open(os.environ['private_path']) as private_file:
+    private_data=private_file.read()
+Path('/run/private/never_created').write_text(f'private {private_data}')
+"""
+        buf=StringIO()
+        with redirect_stdout(buf):
+            inspect_source(src,'/srv/app')
+        out=buf.getvalue()
+        self.assertNotIn('private',out.lower())
+        self.assertIn('open(os.environ[key])',out)
+        self.assertIn('Path(<runtime>).write_text(formatted(v',out)
+
+    def test_network_predicate(self):
+        self.assertEqual(evidence('SELECT inet_server_addr() IS NULL')[0],
+                         'SELECT INET_SERVER_ADDR ( ) IS NULL')
+        self.assertEqual(evidence('SELECT secret_name()')[0],'SELECT id ( )')
+
+
 if __name__=='__main__':
     unittest.main()
