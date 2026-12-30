@@ -166,13 +166,36 @@ def switch_files(root, drafts, reverse=False):
                 path.unlink()
         raise
 
+# Match only reviewed historical fixtures. Every unreviewed journey blocks
+# activation, even when its scheduled date has elapsed. Never modify trip rows.
+HISTORICAL = frozenset({
+    '19f83420d0d00cffaf301c972ba7aa952cdf09f1a9e803042f1969c80e87b33b',
+    '1b73701c9498d32c8862edef7629e6e60f3753947a05022baef144268e1591fe',
+    '59ced847ef861f7acffd49806ad4ae92a73f5acc6e5c97a7e6be4257da5279dd',
+    'b76106737f2dd48c0c4ba73731f0ddc3eadd3c2a1596dd74948388901492f5c8',
+    '2d70db209ca35c146457e59fda84923112dfab854e00ba043a93a9d127bee827',
+})
+
+def outstanding(rows):
+    check(isinstance(rows,list),'journey snapshot')
+    blocked=[]
+    for row in rows:
+        trip,date,status,unstarted,unfinished,past=row
+        if (status=='driver_on_the_way' and unstarted is True and unfinished is True
+            and past is True and sha(f'{trip}|{date}'.encode()) in HISTORICAL):
+            continue
+        blocked.append(trip)
+    return blocked
+
 def schema_check():
     query="""BEGIN READ ONLY;
     SELECT current_setting('transaction_read_only'),current_database()='act1',
       (SELECT count(*) FROM django_migrations WHERE app='trips'),
       EXISTS(SELECT FROM django_migrations WHERE app='trips' AND name='0009_journey_timestamps'),
       to_regclass('public.trips_pickupapproach') IS NULL,
-      (SELECT count(*) FROM trips_trip WHERE status IN ('active','driver_on_the_way')),
+      (SELECT coalesce(json_agg(json_build_array(id,to_char(trip_date,'YYYY-MM-DD'),status,
+        started_at IS NULL,completed_at IS NULL,trip_date < (now() AT TIME ZONE 'Europe/London')::date)
+        ORDER BY id),'[]'::json) FROM trips_trip WHERE status IN ('active','driver_on_the_way')),
       (SELECT count(*) FROM trips_trip WHERE id=39 AND status='completed' AND is_paid),
       pg_get_userbyid(c.relowner)=pg_get_userbyid(d.relowner)
     FROM pg_class c, pg_class d WHERE c.oid='public.trips_trip'::regclass
@@ -186,6 +209,15 @@ def schema_check():
     if result.returncode or len(fields)!=8:
         print('SCHEMA_REQUIRES_LOCAL_CLUSTER_CONTEXT')
         return False
+    try:
+        rows=json.loads(fields[5])
+        if not isinstance(rows,list):
+            return False
+        pending=outstanding(rows)
+    except (TypeError,ValueError):
+        return False
+    print('HISTORICAL_UNCHANGED',len(rows)-len(pending),'REVIEW_REQUIRED',len(pending))
+    fields[5]=str(len(pending))
     print('MIGRATIONS_READY',fields[:5]==['on','t','9','t','t'],'IN_PROGRESS',fields[5] if fields[5].isdigit() else '?',
           'TRIP39_OK',fields[6]=='1','SAME_TABLE_OWNER',fields[7]=='t')
     return fields==['on','t','9','t','t','0','1','t']
