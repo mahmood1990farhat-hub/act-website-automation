@@ -39,3 +39,11 @@ The operator's 30 December preview matched both source and compiled places and p
 Use bundle.py with routes.py from the same reviewed commit in a private temporary directory. Supply the expected host and the retained V3 review directory. It compares the pinned overlay against the current baseline, records existing configuration hashes and state, and renders proposed and previous path directives for the four selected services. Only the selected path settings are retained. All output stays under a new private review directory outside the active trees. SHA256SUMS covers the review files. Check the printed index digest before future use.
 
 The syntax checks use synthetic services with /usr/bin/true. They do not test the actual startup script, environment precedence, routing reachability or service recovery. Neither the .before files nor the synthetic services are installable rollback procedures. Restore by withdrawing only the newly introduced matching drop-ins after reviewing state and hashes. Never install the drafts before the named candidates exist and have passed review. A verified backup, operator approval and a reviewed switch window are still required.
+
+## Private package result and HTTP check
+
+The operator reported successful baseline and overlay validation, four draft overrides, synthetic syntax verification and path round trips. No activation took place. The API has a Python startup action. Empty marker matches cannot establish its effects.
+
+Run candidate_check.py with hostname, private bundle path, pinned bundle index digest and retained V3 review path. It verifies the indexed files and recorded service file hashes. The static startup classification records only broad categories, and never executes the startup hook. It mounts the V3 web directory read-only inside a temporary isolated service, checks local HTTP responses and stops the process. No Cloudflare, production domain, provider calls, credentials or live database are needed. A missing place identifier should return 400.
+
+These checks cannot establish browser hydration, language accuracy, authenticated flow, deployed build variables, backup recovery, live service compatibility or device acceptance. Do not promote the V3 disconnected build. Keep the branding draft separate. No deployment permission is implied.
