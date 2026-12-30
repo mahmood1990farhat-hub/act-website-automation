@@ -1,4 +1,5 @@
 """V5: inspect the effective web launcher and compare two isolated launches."""
+import socket
 import sys,os,subprocess,json,stat,hashlib,re,tempfile,shutil
 from pathlib import Path
 UNIT='act-dev-web.service'
@@ -213,4 +214,7 @@ def main():
     print('COMPARISON_FINISHED_NO_SWITCH')
 if __name__=='__main__':
     try:main()
-    except Exception as exc:sys.exit('STOP '+type(exc).__name__)
+    except Exception as exc:
+        import traceback
+        frames=[f.lineno for f in traceback.extract_tb(exc.__traceback__) if f.filename==__file__]
+        sys.exit('STOP '+type(exc).__name__+' script_lines '+str(frames))
