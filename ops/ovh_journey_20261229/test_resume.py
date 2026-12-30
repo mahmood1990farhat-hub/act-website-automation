@@ -39,22 +39,26 @@ class ResumeTest(unittest.TestCase):
 class ReviewedFixtures(unittest.TestCase):
     def test_only_exact_fixtures(self):
         import release
-        row=[999,'2020-01-01','driver_on_the_way',True,True,True]
-        with patch.object(release,'HISTORICAL',{release.sha(b'999|2020-01-01')}):
+        row=[999,'2020-01-01','driver_on_the_way',True,True,True,'12:00:00',True]
+        with patch.object(release,'REVIEWED_TESTS',{release.sha(b'999|2020-01-01|12:00:00|True')}):
             self.assertEqual(release.outstanding([row]),[])
-            for idx,val in enumerate([1000,'2020-02-01','active',False,False,False]):
+            for idx,val in enumerate([1000,'2020-02-01','active',False,False,False,'13:00:00',False]):
                 changed=row.copy()
                 changed[idx]=val
                 self.assertEqual(release.outstanding([row,changed]),[changed[0]])
 
-    def test_current_test_blocked(self):
+    def test_owner_reviewed_booking(self):
         from release import outstanding
-        for past in (False,True):
-            self.assertEqual(outstanding([[38,'2026-12-30','driver_on_the_way',True,True,past]]),[38])
+        row=[38,'2026-12-30','driver_on_the_way',True,True,True,'12:22:00',True]
+        self.assertEqual(outstanding([row]),[])
+        for index,value in [(0,40),(1,'2026-12-31'),(2,'active'),(3,False),(4,False),(5,False),(6,'12:23:00'),(7,False)]:
+            other=row.copy()
+            other[index]=value
+            self.assertEqual(outstanding([row,other]),[other[0]])
 
     def test_schema_snapshot(self):
         with patch('release.subprocess.run') as db:
             db.return_value=SimpleNamespace(returncode=0,stdout='on|t|9|t|t|[]|1|t')
             self.assertTrue(schema_check())
-            db.return_value.stdout='on|t|9|t|t|[[99,"2026-12-30","active",true,true,true]]|1|t'
+            db.return_value.stdout='on|t|9|t|t|[[99,"2026-12-30","active",true,true,true,"12:22:00",true]]|1|t'
             self.assertFalse(schema_check())

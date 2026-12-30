@@ -166,23 +166,25 @@ def switch_files(root, drafts, reverse=False):
                 path.unlink()
         raise
 
-# Match only reviewed historical fixtures. Every unreviewed journey blocks
-# activation, even when its scheduled date has elapsed. Never modify trip rows.
-HISTORICAL = frozenset({
-    '19f83420d0d00cffaf301c972ba7aa952cdf09f1a9e803042f1969c80e87b33b',
-    '1b73701c9498d32c8862edef7629e6e60f3753947a05022baef144268e1591fe',
-    '59ced847ef861f7acffd49806ad4ae92a73f5acc6e5c97a7e6be4257da5279dd',
-    'b76106737f2dd48c0c4ba73731f0ddc3eadd3c2a1596dd74948388901492f5c8',
-    '2d70db209ca35c146457e59fda84923112dfab854e00ba043a93a9d127bee827',
+# R1 only. Six owner-confirmed test bookings. Never modify trip rows.
+# Match local pickup date/time and assignment presence as well as ID.
+REVIEWED_TESTS = frozenset({
+    '758307803c6c649a071a3980386829e315b702f79fec78e9dd990db3cb40f1f7',
+    '56c7a8708e3ed492631b4f3a893cb951e00c4fc31816d6109fb6c1361caba83d',
+    'd23a5da023fd40e39c15ff12a39efa090a660a1f1a501eb602457b6ea5166a03',
+    'd0a2a1c6b5caa157e82cd7b9890af0efb2507f42ab86e37a8622b2275ee5cc17',
+    '1b253694db5a3eb24135b7e924288ab48f7e7131fa84574cc0d91f3aab9702e1',
+    '511d3d867599ff05dbbf5e889456ba500d86c81dfabee361a94abf60464e3ada',
 })
 
 def outstanding(rows):
     check(isinstance(rows,list),'journey snapshot')
     blocked=[]
     for row in rows:
-        trip,date,status,unstarted,unfinished,past=row
+        trip,date,status,unstarted,unfinished,elapsed,clock,assigned=row
+        fingerprint=sha(f'{trip}|{date}|{clock}|{assigned}'.encode())
         if (status=='driver_on_the_way' and unstarted is True and unfinished is True
-            and past is True and sha(f'{trip}|{date}'.encode()) in HISTORICAL):
+            and elapsed is True and fingerprint in REVIEWED_TESTS):
             continue
         blocked.append(trip)
     return blocked
@@ -194,7 +196,8 @@ def schema_check():
       EXISTS(SELECT FROM django_migrations WHERE app='trips' AND name='0009_journey_timestamps'),
       to_regclass('public.trips_pickupapproach') IS NULL,
       (SELECT coalesce(json_agg(json_build_array(id,to_char(trip_date,'YYYY-MM-DD'),status,
-        started_at IS NULL,completed_at IS NULL,trip_date < (now() AT TIME ZONE 'Europe/London')::date)
+        started_at IS NULL,completed_at IS NULL,(trip_date + trip_time) < (now() AT TIME ZONE 'Europe/London'),
+        trip_time::text,base_driver_id IS NOT NULL)
         ORDER BY id),'[]'::json) FROM trips_trip WHERE status IN ('active','driver_on_the_way')),
       (SELECT count(*) FROM trips_trip WHERE id=39 AND status='completed' AND is_paid),
       pg_get_userbyid(c.relowner)=pg_get_userbyid(d.relowner)
@@ -216,7 +219,7 @@ def schema_check():
         pending=outstanding(rows)
     except (TypeError,ValueError):
         return False
-    print('HISTORICAL_UNCHANGED',len(rows)-len(pending),'REVIEW_REQUIRED',len(pending))
+    print('REVIEWED_TESTS_UNCHANGED',len(rows)-len(pending),'REVIEW_REQUIRED',len(pending))
     fields[5]=str(len(pending))
     print('MIGRATIONS_READY',fields[:5]==['on','t','9','t','t'],'IN_PROGRESS',fields[5] if fields[5].isdigit() else '?',
           'TRIP39_OK',fields[6]=='1','SAME_TABLE_OWNER',fields[7]=='t')
