@@ -1,0 +1,25 @@
+# Journey release switch and recovery plan
+
+Draft for review, 30 December 2026. The only executable addition here is a read-only inspection. No deployment, activation or cleanup is authorised.
+
+## Inventory and open questions
+
+The owner reported five backend units with the same working directory and an environment reference to that release, plus two web units with a working directory reference only. None showed a direct ExecStart reference. The origin, edge and private proxy units contained no direct release references in their unit files. Their actual routing still needs verification. The vault job finished with exit 0 on both 29 and 30 December. This confirms recurring job execution only. Verify the encrypted archive, laptop copy and recovery separately. Seven staging directories are retained. Do not reuse their test builds or delete their evidence.
+
+Run routes.py with the expected hostname as its only argument on the VPS. It reads effective systemd properties and matches local listener ports and Unix sockets to unit control groups. Static hints alone cannot resolve included configurations, variables, different listeners on the same port, all nested locations or running configuration drift. Inspect remaining ambiguity privately before selecting services. Never post raw environment, proxy or unit output.
+
+## Before requesting a switch
+
+1. Identify the public TLS, website, API and WebSocket paths. Match them to proxy and application units. Check for direct static aliases, wrappers, startup hooks, automated migrations, environment paths and bind mounts. Map all consumers of the shared schema, including private and development services. Keep unrelated routes isolated.
+2. Use fresh versioned candidates from the current OVH trees with the reviewed overlay. Compare the 14 paths and preserve all unrelated changes. Rebuild using the approved public build-time settings and installed dependency versions. Never promote the disconnected staging build. Do not deploy the entire parent branches.
+3. Record full file hashes and recovery copies privately. On each selected backend unit plan a dedicated reversible systemd drop-in for WorkingDirectory plus the precise environment key containing the old directory. Preserve all other path segments, quoting and override order. Never copy a complete Environment block or substitute system-wide. On selected web units switch WorkingDirectory only if startup paths and static routing allow. Keep existing IONOS and Firebase drop-ins, proxy configuration, service identities and private document locations unchanged. Review offline with systemd-analyze verify and compare effective values privately before starting.
+4. Check the paired driver build for legacy cost-field usage. Keep driver endpoints isolated if the older app could show a blank or incorrect amount. Complete browser checks against a private candidate, including authenticated passenger and admin totals. Keep verified proximity disabled, Stripe in test mode and external alerts held.
+5. Obtain separate owner approval for the precise service set, maintenance window, migration and recovery actions. Require a verified current backup and recovery access before applying changes.
+
+## During an approved window
+
+Drain traffic and in-flight tasks. Record timer and worker states. Pause affected scheduling and delivery without discarding queued work. Check the fresh database backup and migration plan, then run only the reviewed additive trips.0010 once. Switch the reviewed units with the reversible overrides, reload service definitions and verify effective paths. Check candidate health, build ID and static assets, API permissions, WebSockets and ledger consistency before reopening traffic. Restore previous worker counts and timer states once. Check for duplicate deliveries. Leave backup, database and cache services running.
+
+## Recovery triggers and sequence
+
+Stop on unexpected migrations, startup or asset failures, privacy leaks, lost authentication, wrong totals, routing drift or duplicate worker activity. Isolate affected traffic and senders. Remove only the newly introduced switch overrides, restore any specifically approved routing change, reload systemd and return affected services to recorded paths and states. Leave the additive table intact. Recheck the old release and protect driver traffic if it would expose fares. Never replay a queue or overwrite bookings with a backup during routine rollback. The staging rehearsal covered ORM compatibility only. Verify service recovery separately.
