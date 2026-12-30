@@ -318,6 +318,19 @@ def stop():
     ctl('stop',*[unit(k) for k in SERVICE])
     require(all(not active(unit(k)) for k in SERVICE),'stop failed')
 
+ORIGIN='act-cf-origin.service'
+
+def origin_ready(routes):
+    return active(ORIGIN) and routes.endpoints().get('443')=={'cf-origin'}
+
+def ensure_origin(routes):
+    # The origin may follow a stopped upstream unit. Restore only the existing unit.
+    if not active(ORIGIN):
+        mark('START_ORIGIN')
+        ctl('start',ORIGIN)
+    wait_for(lambda:origin_ready(routes),20,'origin listener')
+    mark('ORIGIN_443_READY')
+
 def start(paths,routes,ids=None):
     verify_paths(paths)
     ctl('start',*[unit(k) for k in SERVICE])
@@ -325,8 +338,14 @@ def start(paths,routes,ids=None):
     time.sleep(3)
     require(health(paths,routes),'unstable')
     if ids is not None: verify_restart(paths,ids)
+    try:
+        ensure_origin(routes)
+    except Exception:
+        if ids is None: ctl('start',TIMER)
+        raise
     ctl('start',TIMER)
     require(active(TIMER),'timer')
+    require(origin_ready(routes) and health(paths,routes),'final health')
 
 def switch(record,drafts,routes,ids,undo=False):
     old,new=make_paths(record,True),make_paths(record)
@@ -405,7 +424,8 @@ def main():
     require(hook and rel.sha(c.read(Path(hook[1]).resolve()))=='f78ce978bb97783660ce3d3a3fdec870ed5c640e9a5fd0f0b654ace1a2625f70','hook')
     require(shutil.disk_usage('/srv/act').free>8*1024**3,'space')
     mark('CHECK_BASELINE')
-    require(active(TIMER) and active('act-cf-origin.service') and health(old,r),'previous health')
+    require(active(TIMER) and health(old,r),'previous health')
+    ensure_origin(r)
     require(rel.schema_check(),'database')
     values=rel.public_config(rel.OLD['web'],process_env('dev-web'))
     require(rel.public_parity(rel.OLD['web'],values)==rel.public_parity(web,values),'public config')
@@ -423,7 +443,7 @@ def main():
         backup()
         c.service_check(record)
         b.validated(rel.BUNDLE,rel.OLD)
-        require(rel.schema_check() and health(old,r),'recheck')
+        require(rel.schema_check() and health(old,r) and origin_ready(r),'recheck')
     except BaseException:
         for name in ('full-api','dev-web'):
             p=Path(new[name])

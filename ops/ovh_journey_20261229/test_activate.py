@@ -113,3 +113,34 @@ class MigrationBoundary(unittest.TestCase):
         log.read_bytes.return_value+=b'R1_ACTIVATED_HEALTHY\n'
         with self.assertRaises(RuntimeError):
             a.check_v2_log(log)
+
+class OriginRecovery(unittest.TestCase):
+    def test_stopped_origin(self):
+        routes=Mock()
+        routes.endpoints.return_value={'443':{'cf-origin'}}
+        with patch.object(a,'active',side_effect=[False,True]),patch.object(a,'ctl') as ctl:
+            a.ensure_origin(routes)
+            ctl.assert_called_once_with('start','act-cf-origin.service')
+
+    def test_existing_origin(self):
+        routes=Mock()
+        routes.endpoints.return_value={'443':{'cf-origin'}}
+        with patch.object(a,'active',return_value=True),patch.object(a,'ctl') as ctl:
+            a.ensure_origin(routes)
+            ctl.assert_not_called()
+            for peers in ({},{'443':{'dev-edge'}},{'443':{'cf-origin','dev-edge'}}):
+                routes.endpoints.return_value=peers
+                self.assertFalse(a.origin_ready(routes))
+
+    def test_rollback_checks_origin(self):
+        with patch.object(a,'verify_paths'),patch.object(a,'health',return_value=True),patch.object(a.time,'sleep'),patch.object(a,'ctl') as ctl,patch.object(a,'ensure_origin',side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                a.start({},None)
+            self.assertEqual(ctl.call_args.args,('start',a.TIMER))
+
+    def test_activation_and_recovery(self):
+        for ids in ((1,2,3),None):
+            with patch.object(a,'verify_paths'),patch.object(a,'health',return_value=True),patch.object(a.time,'sleep'),patch.object(a,'ctl'),patch.object(a,'active',return_value=True),patch.object(a,'verify_restart'),patch.object(a,'ensure_origin') as restore,patch.object(a,'origin_ready',return_value=False):
+                with self.assertRaisesRegex(RuntimeError,'final health'):
+                    a.start({},None,ids)
+                restore.assert_called_once()
