@@ -2,7 +2,7 @@ import ast
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
-from startup_review import classify,inspect_source
+from startup_review import classify,inspect_source,evidence
 
 
 class Startup(unittest.TestCase):
@@ -13,6 +13,30 @@ class Startup(unittest.TestCase):
         self.assertEqual(self.tag("c.execute('SELECT 1;')"),'sql_select_one')
         self.assertEqual(self.tag("c.execute(q)"),'sql_dynamic')
         self.assertEqual(self.tag("c.execute('WITH x AS (DELETE FROM t) SELECT * FROM x')"),'sql_mutation_or_multiple')
+
+    def test_quoted_permissions(self):
+        shape,n,outside,quoted=evidence("SELECT has_database_privilege(current_user,current_database(),'CREATE'), 'UPDATE;DROP';")
+        self.assertEqual((n,outside,quoted),(1,[],['CREATE','DROP','UPDATE']))
+        self.assertIn('HAS_DATABASE_PRIVILEGE',shape)
+
+    def test_effect_and_comment(self):
+        shape,n,outside,quoted=evidence("SELECT 1 /* DELETE */; UPDATE private SET token='a''b';")
+        self.assertEqual(n,2)
+        self.assertEqual(outside,['SET','UPDATE'])
+        self.assertNotIn('private',shape.lower())
+        self.assertNotIn('token',shape.lower())
+
+    def test_unknown_syntax(self):
+        self.assertEqual(evidence("SELECT $$DELETE$$")[0],'unsupported')
+        self.assertEqual(evidence("SELECT 'bad")[0],'unsupported')
+        self.assertEqual(evidence("SELECT /* outer /* inner */ */ 1")[0],'unsupported')
+
+    def test_local_calls(self):
+        output=StringIO()
+        with redirect_stdout(output):
+            inspect_source(b"def private(x): pass\nprivate(1)\nc.execute(\"SELECT private_thing('private_data')\")",'/srv/app')
+        self.assertIn('local_function_at_1',output.getvalue())
+        self.assertNotIn('private',output.getvalue().lower())
 
     def test_replacement(self):
         self.assertEqual(self.tag("os.replace(a,b)"),'filesystem_replace')

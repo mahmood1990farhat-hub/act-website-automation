@@ -38,18 +38,125 @@ def literal(expr):
     return expr.value if isinstance(expr,ast.Constant) and isinstance(expr.value,str) else None
 
 
+# Conservative lexical evidence only. No statement is submitted to a database.
+SQL_EFFECTS=set("""INSERT DELETE UPDATE ALTER DROP TRUNCATE CREATE GRANT REVOKE
+ COPY INTO MERGE DO CALL SET RESET NEXTVAL SETVAL SET_CONFIG VACUUM REFRESH
+ EXECUTE LOCK NOTIFY LISTEN COMMIT ROLLBACK BEGIN START PREPARE DISCARD
+ PG_ADVISORY_LOCK PG_TRY_ADVISORY_LOCK PG_TERMINATE_BACKEND PG_NOTIFY""".split())
+SQL_SAFE=set("""SELECT SHOW CURRENT_DATABASE CURRENT_SCHEMA CURRENT_SCHEMAS CURRENT_USER
+ CURRENT_ROLE CURRENT_SETTING SESSION_USER USER HAS_TABLE_PRIVILEGE HAS_DATABASE_PRIVILEGE
+ HAS_SCHEMA_PRIVILEGE HAS_SEQUENCE_PRIVILEGE HAS_COLUMN_PRIVILEGE HAS_FUNCTION_PRIVILEGE
+ PG_HAS_ROLE PG_IS_IN_RECOVERY PG_CATALOG VERSION COUNT EXISTS FROM WHERE AND OR NOT
+ IS AS TRUE FALSE NULL COALESCE TO_REGCLASS PG_DATABASE PG_ROLES LIMIT CASE WHEN THEN
+ ELSE END IN WITH CAST PG_NAMESPACE POSTGIS_VERSION POSTGIS_FULL_VERSION""".split())
+TOKEN=re.compile(r"""(?P<space>\s+)|(?P<comment>--[^\n]*|/\*.*?\*/)|
+ (?P<quote>'(?:[^'\\]|'')*')|(?P<identifier>"(?:[^"]|"")*")|
+ (?P<word>[a-zA-Z_][a-zA-Z_0-9]*)|(?P<number>\d+)|(?P<param>%s)|
+ (?P<symbol>[();.,=<>!:+*/-])""",re.X|re.S)
+
+
+def evidence(text):
+    if text is None:
+        return 'dynamic',0,[],[]
+    pos=0
+    statements=[]
+    parts=[]
+    quoted=set()
+    effects=set()
+    while pos<len(text):
+        m=TOKEN.match(text,pos)
+        if not m or (m.lastgroup=='comment' and m[0].count('/*')>1):
+            return 'unsupported',0,[],[]
+        pos=m.end()
+        token=m[0].upper()
+        if m.lastgroup in ('space','comment'):
+            continue
+        if m.lastgroup=='quote':
+            quoted.update(set(re.findall('[A-Z_]+',token)) & SQL_EFFECTS)
+            token='?'
+        elif m.lastgroup=='word':
+            if token in SQL_EFFECTS:
+                effects.add(token)
+            elif token not in SQL_SAFE:
+                token='id'
+        elif m.lastgroup=='identifier':
+            token='id'
+        elif m.lastgroup in ('number','param'):
+            token='?'
+        if token==';':
+            if parts:
+                statements.append(parts)
+                parts=[]
+        else:
+            parts.append(token)
+    if parts:
+        statements.append(parts)
+    if not statements:
+        return 'empty',0,[],[]
+    shape=' ; '.join(' '.join(p) for p in statements)
+    return shape[:700],len(statements),sorted(effects),sorted(quoted)
+
+
 def sql(expr):
     text=literal(expr)
-    if text is None:
-        return 'sql_dynamic'
-    q=' '.join(text.strip().rstrip(';').upper().split())
-    if q=='SELECT 1':
-        return 'sql_select_one'
-    if ';' in q or re.search(r'\b(INSERT|DELETE|UPDATE|ALTER|DROP|TRUNCATE|CREATE|GRANT|COPY|INTO|MERGE|DO|CALL|SET|NEXTVAL|SETVAL)\b',q):
+    shape,count,effects,_=evidence(text)
+    if not count:
+        return 'sql_'+shape
+    if effects or count>1:
         return 'sql_mutation_or_multiple'
-    if q.startswith(('SELECT ','SHOW ')):
-        return 'sql_query_review' if '(' in q else 'sql_query'
+    if text.strip().rstrip(';').strip().upper()=='SELECT 1':
+        return 'sql_select_one'
+    if shape.startswith(('SELECT ','SHOW ')):
+        return 'sql_query_review' if '(' in shape else 'sql_query'
     return 'sql_other'
+
+
+def origin(expr):
+    if isinstance(expr,ast.Constant):
+        return 'constant'
+    if isinstance(expr,ast.Attribute):
+        return 'attribute'
+    if isinstance(expr,ast.Subscript):
+        return 'lookup'
+    if isinstance(expr,ast.Name):
+        return 'variable'
+    if isinstance(expr,ast.JoinedStr):
+        return 'formatted'
+    return 'expression'
+
+
+def explain(tree,aliases):
+    functions={n.name:n.lineno for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}
+    special=set('setdefault append add extend splitlines endswith joinpath isdir isfile abspath exists resolve '
+                'is_absolute is_relative_to fullmatch match search compile format_map keys values items assertTrue '
+                'check_output get_connection get_user_model is_valid getLogger info warning error debug '
+                'DatabaseWrapper validate_password access is_authenticated read read_text is_symlink stat '
+                'isinstance isdigit issubclass Exception AssertionError bool getattr hasattr'.split())
+    # Keep local names, arbitrary function names, arguments and literals private.
+    calls=Counter()
+    for node in ast.walk(tree):
+        if not isinstance(node,ast.Call):
+            continue
+        fn=node.func
+        name=getattr(fn,'attr',getattr(fn,'id',''))
+        name=aliases.get(name,name)
+        if name in ('execute','executemany'):
+            shape,n,active,quoted=evidence(literal(node.args[0]) if node.args else None)
+            print('SQL_LINE',node.lineno,'statements',n,'outside_literals',active,'in_literals',quoted)
+            print('SQL_STRUCTURE',shape)
+        if name in ('open','write_text','write_bytes'):
+            print('FILE_LINE',node.lineno,'operation',classify(node,aliases),
+                  'first_argument',origin(node.args[0] if node.args else None))
+        if classify(node,aliases)!='unclassified':
+            continue
+        if isinstance(fn,ast.Name) and name in functions:
+            label='local_function_at_'+str(functions[name])
+        elif name in special:
+            label='method_'+name
+        else:
+            label='unresolved_'+type(fn).__name__
+        calls[label]+=1
+    print('OTHER_CALL_GROUPS',dict(calls))
 
 
 def scope(expr):
@@ -109,13 +216,14 @@ def inspect_source(src,base):
     tree=ast.parse(src)
     aliases={a.asname:a.name for n in ast.walk(tree) if isinstance(n,ast.ImportFrom)
              for a in n.names if a.asname}
+    explain(tree,aliases)
     counts=Counter()
     details=[]
     for n in ast.walk(tree):
         if isinstance(n,ast.Call):
             tag=classify(n,aliases)
             counts[tag]+=1
-            if not tag.startswith('call_'):
+            if not tag.startswith('call_') and tag!='unclassified':
                 details.append((n.lineno,tag))
     print('SOURCE_SHA256',hashlib.sha256(src).hexdigest())
     print('RELEASE_LITERAL',base.encode() in src,'MIGRATION_REFERENCE',b'migrat' in src.lower())
@@ -126,7 +234,7 @@ def inspect_source(src,base):
         print('MORE_REVIEW_LINES',len(details)-60)
 
 
-def main(host):
+def main(host,expected=None):
     require(socket.gethostname()==host and os.getuid()==0,'host or user')
     def prop(key):
         return subprocess.run(['/usr/bin/systemctl','show','act-full-api.service','-p',key,'--value'],
@@ -141,7 +249,9 @@ def main(host):
     require((path.is_relative_to('/srv/act/backend') or re.match(r'^/etc/act-[^/]+/',str(path)))
             and path.is_file() and path.stat().st_size<=200000,'unexpected script')
     print('HOOK_IN_RELEASE',path.is_relative_to(base),'RELATIVE_INVOCATION',not Path(match[1]).is_absolute())
-    inspect_source(path.read_bytes(),base)
+    source=path.read_bytes()
+    require(not expected or hashlib.sha256(source).hexdigest()==expected,'startup source changed')
+    inspect_source(source,base)
     print('STATIC_ONLY_NO_EXECUTION')
 
 
