@@ -1,0 +1,58 @@
+{
+  "backend/apps/accounts/driver_session.py": [
+    null,
+    "343bef37a8f6882bdb0a4c18b53ba79a1d2af8ab5c118510e02dfef56a37913d"
+  ],
+  "backend/apps/accounts/views/auht_views.py": [
+    "ee67cdf7ec8b9777244e03aea0e98700ed7e7f0a99c50af1024bd6f9e0ac7581",
+    "4f8364fd004ad2e36c28db788aa6f4250af94b3d66655b0ad5cf37b13ab65046"
+  ],
+  "backend/apps/complaints/urls.py": [
+    "dfbc9e5f05947a3868995eaecb18e4925754148d15a626839af481069f3ae64c",
+    "234cefbe306fefaa01cbd2e348f472eda67e332d2cfd3afbea67e27722f4c9b9"
+  ],
+  "backend/apps/complaints/views/driver_incident.py": [
+    null,
+    "1fede3548eecdd7eda9beea5b170e08b5cc9e62fb565fdad0ebc48eaa96a2c05"
+  ],
+  "backend/apps/drivers/views/driver_login_views.py": [
+    "dc086471ed78c3c18b191cf9e36accbee9574a5b147bc52e1c830dd13dec7bbe",
+    "5b7a0dc28d2998153e4ba31b56d70a98d075c890ca82c47ed2fdbbd02fc9157e"
+  ],
+  "backend/apps/trips/consumers.py": [
+    "d10d943b079041e0998daae2e4ece3a90c1b125f64107ef4676c1d51d9c55bed",
+    "afd135e89f1b498eb00d90f56ac58b5548f35ed48a6ea03c3c1c84a1000b6b94"
+  ],
+  "backend/apps/trips/migrations/0010_pickup_approach.py": [
+    null,
+    "a9806bd3464c3ebb6c666291b33c711b29c019e798939824aa67de6cc3da939a"
+  ],
+  "backend/apps/trips/models/trip.py": [
+    "1e401505a6453570ba9f546125b8771631f59d0d73b5b1e76d013f2429a5b0e7",
+    "85b4421397495e1fe83da66ee6657ee84651eee72581d0136dede1a699cedc58"
+  ],
+  "backend/apps/trips/serializers/trip.py": [
+    "0861b6adf154ef25213fcb5d07a04c60ec55840e87e7110bfc7329e9b5a715a1",
+    "61440754e55a4af70dec877c3848a25c15ab028e83eb0026d3092a186c654b1b"
+  ],
+  "backend/apps/trips/services/proximity.py": [
+    null,
+    "ddf14e545ff662d0bd15998c6ab1ab2a8aa0043bef2119c855a95c28c582b1e8"
+  ],
+  "backend/apps/trips/views/driver_trips.py": [
+    "df181a3db43b3c9821077c714daa93805713f2ca48c56c5ce3bd471b8b1505cf",
+    "4a82e5a6bfcb4a0de128bf81bc2d080162680c9794b24133cc680870dc054e16"
+  ],
+  "backend/apps/trips/views/end_trip.py": [
+    "5db630097a5a37a0ffbdf0fd9a56b75c0d033dbb27378a0c6066213da17ab42b",
+    "d53e8083a8ad2847ed0b397544bf890f402c7db950d75a709b0cc0a844288516"
+  ],
+  "web/src/components/_components/dashboard/tracking/trip-tracking-map.tsx": [
+    "952ffed05df3453739044b92e1d2d1a14d5acf032bd303eba3863f745c44ae04",
+    "1f2028f32a79fc4d57b17adeaa641a8bc9cc01918ea9eaae649946afde349ceb"
+  ],
+  "web/src/hooks/use-trip-tracking.ts": [
+    "9aef2a2d731933d4074b355b4b3db291ec1b16edd7b65078575003130182cc02",
+    "42122cd7193aa3226f4bac0b81c2013dcdb1d9eba445c30e594f350c6d8e0192"
+  ]
+}
