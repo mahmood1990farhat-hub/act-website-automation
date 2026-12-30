@@ -134,6 +134,10 @@ def probe():
         for line in r.stdout.decode(errors='replace').splitlines():
             if re.fullmatch(r'ISOLATED|(?:en|ar|asset|EXIT) -?\d{1,3}',line): print(line)
         print('PRIVATE_STARTUP_HINTS',classify(r.stderr.decode(errors='replace')))
+        return probe_passed(r)
+def probe_passed(r):
+    return r.returncode==0 and r.stdout.splitlines()==[
+        b'ISOLATED',b'en 200',b'asset 200',b'ar 200',b'asset 200']
 def main():
     check(os.getuid()==0 and socket.gethostname()=='vps-746cb6a8','host')
     check(all(x in LOG.read_bytes() for x in (b'0010_COMMITTED',b'INTERRUPTED_AT VERIFY_SERVICES',b'PREVIOUS_SERVICE_PATHS_RESTORED')),'state')

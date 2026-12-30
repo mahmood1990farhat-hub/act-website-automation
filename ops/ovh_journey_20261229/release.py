@@ -189,7 +189,7 @@ def outstanding(rows):
         blocked.append(trip)
     return blocked
 
-def schema_check():
+def schema_check(after=False):
     query="""BEGIN READ ONLY;
     SELECT current_setting('transaction_read_only'),current_database()='act1',
       (SELECT count(*) FROM django_migrations WHERE app='trips'),
@@ -204,6 +204,14 @@ def schema_check():
     FROM pg_class c, pg_class d WHERE c.oid='public.trips_trip'::regclass
       AND d.oid='public.django_migrations'::regclass;
     ROLLBACK;"""
+    expected=['on','t','9','t','t','0','1','t']
+    if after:
+        query=query.replace("to_regclass('public.trips_pickupapproach') IS NULL", """(
+          to_regclass('public.trips_pickupapproach') IS NOT NULL
+          AND (SELECT count(*) FROM django_migrations WHERE app='trips' AND name='0010_pickup_approach')=1
+          AND (SELECT relowner FROM pg_class WHERE oid='public.trips_pickupapproach'::regclass)=c.relowner
+          AND NOT EXISTS (SELECT FROM public.trips_pickupapproach))""")
+        expected[2]='10'
     result=subprocess.run(['/usr/sbin/runuser','-u','postgres','--','/usr/bin/psql','--cluster','15/act',
             '-X','-qAt','-v','ON_ERROR_STOP=1','-d','act1','-c',query],cwd='/',timeout=20,
             env={'PATH':'/usr/bin:/bin','PGOPTIONS':'-c default_transaction_read_only=on -c statement_timeout=8000'},
@@ -221,9 +229,9 @@ def schema_check():
         return False
     print('REVIEWED_TESTS_UNCHANGED',len(rows)-len(pending),'REVIEW_REQUIRED',len(pending))
     fields[5]=str(len(pending))
-    print('MIGRATIONS_READY',fields[:5]==['on','t','9','t','t'],'IN_PROGRESS',fields[5] if fields[5].isdigit() else '?',
+    print('MIGRATIONS_READY',fields[:5]==expected[:5],'IN_PROGRESS',fields[5] if fields[5].isdigit() else '?',
           'TRIP39_OK',fields[6]=='1','SAME_TABLE_OWNER',fields[7]=='t')
-    return fields==['on','t','9','t','t','0','1','t']
+    return fields==expected
 
 def reuse(folder):
     out=Path(folder)

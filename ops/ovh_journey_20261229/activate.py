@@ -179,113 +179,84 @@ def django_read(env,paths,verify=False):
     require(len(ids)==1,'database identity')
     return tuple(map(int,ids[0]))
 
-def migration_sql(ids,apply):
-    # No application-generated SQL or role names cross the privilege boundary.
-    api,trip,db=ids
-    require(all(type(i) is int and 0<i<2**32 for i in ids),'database identity')
-    begin='BEGIN;' if apply else 'BEGIN READ ONLY;'
-    lock='LOCK TABLE public.django_migrations IN SHARE ROW EXCLUSIVE MODE;' if apply else ''
-    change="""
-        EXECUTE format('CREATE TABLE public.trips_pickupapproach (
-            trip_id %s NOT NULL PRIMARY KEY REFERENCES public.trips_trip(id)
-                DEFERRABLE INITIALLY DEFERRED,
-            observed_at timestamp with time zone NOT NULL,
-            delivery_status varchar(20) NOT NULL)', idtype);
-        EXECUTE format('ALTER TABLE public.trips_pickupapproach OWNER TO %I',owner_name);
-        REVOKE ALL ON TABLE public.trips_pickupapproach FROM PUBLIC;
-        EXECUTE format('GRANT SELECT, INSERT ON TABLE public.trips_pickupapproach TO %I',api_name);
-        IF NOT has_table_privilege(api_name,'public.trips_pickupapproach','SELECT')
-           OR NOT has_table_privilege(api_name,'public.trips_pickupapproach','INSERT')
-        THEN RAISE EXCEPTION 'R1 access failed'; END IF;
-        INSERT INTO public.django_migrations(app,name,applied)
-            VALUES ('trips','0010_pickup_approach',CURRENT_TIMESTAMP);
-    """ if apply else ''
-    return f"""
-    {begin}
-    SET LOCAL search_path=pg_catalog;
-    SET LOCAL lock_timeout='5s';
-    SET LOCAL statement_timeout='40s';
-    {lock}
-    DO $r1$
-    DECLARE api_name name; owner_name name; idtype text;
-    BEGIN
-        SELECT rolname INTO STRICT api_name FROM pg_roles WHERE oid={api}::oid AND NOT rolsuper;
-        SELECT pg_get_userbyid(t.relowner) INTO STRICT owner_name
-          FROM pg_class t, pg_class m WHERE t.oid='public.trips_trip'::regclass
-          AND m.oid='public.django_migrations'::regclass AND t.relowner=m.relowner;
-        SELECT format_type(atttypid,atttypmod) INTO STRICT idtype FROM pg_attribute
-          WHERE attrelid='public.trips_trip'::regclass AND attname='id' AND NOT attisdropped;
-        IF current_database()<>'act1' OR inet_server_addr() IS NOT NULL
-           OR (SELECT oid FROM pg_database WHERE datname=current_database())<>{db}::oid
-           OR 'public.trips_trip'::regclass::oid<>{trip}::oid
-           OR NOT has_table_privilege({api}::oid,'public.trips_trip','SELECT')
-           OR idtype NOT IN ('bigint','integer')
-           OR to_regclass('public.trips_pickupapproach') IS NOT NULL
-           OR (SELECT count(*) FROM public.django_migrations WHERE app='trips')<>9
-           OR NOT EXISTS(SELECT FROM public.django_migrations WHERE app='trips' AND name='0009_journey_timestamps')
-           OR EXISTS(SELECT FROM public.django_migrations WHERE app='trips' AND name='0010_pickup_approach')
-        THEN RAISE EXCEPTION 'R1 baseline changed'; END IF;
-        {change}
-    END;
-    $r1$;
-    COMMIT;
-    """
-
-def database_step(ids,apply):
-    sql=migration_sql(ids,apply)
-    try:
-        runner(['/usr/sbin/runuser','-u','postgres','--','/usr/bin/psql','--cluster','15/act',
-                '-X','-qAt','-v','ON_ERROR_STOP=1','-d','act1','-f','-'],
-               cwd='/',env={'PATH':'/usr/bin:/bin'},input=sql.encode(),timeout=65)
-    except subprocess.CalledProcessError:
-        raise RuntimeError('0010 database guard or transaction failed') from None
-    if apply:
-        mark('0010_COMMITTED')
-
 def verify_restart(paths,ids):
     mark('CHECK_RESTARTED_DJANGO')
     require(django_read(process_env('full-api'),paths,True)==ids,'post-migration identity')
     mark('MIGRATION_VERIFIED')
 
-def preserve_v2(paths,entries):
-    # Only set aside the two unpublished copies left by the recorded V2 failure.
-    log=Path('/root/act-r1-activation.1UGVjrQf/activation.log')
-    check_v2_log(log)
-    preserve_copies(paths,entries)
+def v4_state():
+    log=Path('/root/act-r1-activation.RM313rvj/activation.log')
+    require(log.resolve()==log and log.stat().st_uid==0,'log path')
+    rows=log.read_bytes().splitlines()
+    require(rows.count(b'0010_COMMITTED')==1 and b'INTERRUPTED_AT VERIFY_SERVICES' in rows
+            and rows[-2:]==[b'PREVIOUS_SERVICE_PATHS_RESTORED',
+            b'STOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError health'],'unexpected V4 state')
 
-def check_v2_log(log):
-    require(log.resolve()==log and log.stat().st_uid==0 and log.read_bytes().splitlines()[-4:]==[
-        b'INTERRUPTED_AT APPLY_0010',b'RECOVERY',b'PREVIOUS_SERVICE_PATHS_RESTORED',
-        b'STOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError migration refused'],'unexpected V2 state')
+def read_installed_schema(env,paths):
+    old=str(rel.OLD['backend'])
+    parts=env.get('PYTHONPATH','').split(':')
+    require(parts.count(old)==1 and paths['full-api'] not in parts,'baseline imports')
+    parts[parts.index(old)]=paths['full-api']
+    return django_read(dict(env,PYTHONPATH=':'.join(parts)),paths,True)
+
+def check_local_modules(stage,root):
+    deps=root/'node_modules'
+    require(deps.resolve(strict=True)==deps,'external dependency directory')
+    require(stage.dependency_root(root,root)==deps,'dependency versions')
+    for p in root.rglob('*'):
+        if p.is_symlink():
+            require(p.is_relative_to(deps) and p.resolve(strict=True).is_relative_to(deps),'external link')
+
+def private_probe(paths):
+    import types
+    raw=Path(__file__).with_name('web_exit.py').read_bytes()
+    require(rel.sha(raw)=='05cee381da3ba29587708129d9245628e1b8df6991b872d701af3bec4a63e1ae','probe helper')
+    mod=types.ModuleType('probe')
+    exec(compile(raw,'web_exit.py','exec'),mod.__dict__)
+    require(str(mod.W)==paths['dev-web'] and mod.NODE==rel.NODE,'probe target')
+    require(mod.probe(),'installed website failed private HTTP checks')
+    mark('INSTALLED_WEB_PRIVATE_HTTP_OK')
 
 def preserve_copies(paths,entries):
     roots={'backend':Path(paths['full-api']),'web':Path(paths['dev-web'])}
     for name,dst in roots.items():
         require(dst.parent==rel.OLD[name].parent and dst!=rel.OLD[name] and dst.resolve()==dst
-                and dst.is_dir() and dst.stat().st_uid==0,'unexpected V2 destination')
+                and dst.is_dir() and dst.stat().st_uid==0,'unexpected V4 destination')
     for key,(_,digest) in entries.items():
         area,rest=key.split('/',1)
         f=roots[area]/rest
-        require(f.resolve()==f and rel.sha(f.read_bytes())==digest,'V2 file drift')
+        require(f.resolve()==f and rel.sha(f.read_bytes())==digest,'V4 file drift')
     build=roots['web']/'.next'
-    require(build.resolve()==build and rel.build_digest(build)==DIGEST,'V2 build drift')
+    require(build.resolve()==build and rel.build_digest(build)==DIGEST,'V4 build drift')
     for proc in Path('/proc').glob('[0-9]*/cwd'):
         try: cwd=Path(os.readlink(proc))
         except (FileNotFoundError,ProcessLookupError): continue
-        require(not any(cwd.is_relative_to(d) for d in roots.values()),'V2 still in use')
-    for dst in roots.values():
-        saved=Path(tempfile.mkdtemp(prefix='.r1-unused-',dir=dst.parent))
-        dst.rename(saved/dst.name)
-    mark('V2_UNUSED_COPIES_PRESERVED')
+        require(not any(cwd.is_relative_to(d) for d in roots.values()),'V4 still in use')
+    previous={}
+    try:
+        for dst in roots.values():
+            saved=Path(tempfile.mkdtemp(prefix='.r1-unused-',dir=dst.parent))/dst.name
+            dst.rename(saved)
+            previous[dst]=saved
+    except BaseException:
+        for dst,saved in previous.items(): saved.rename(dst)
+        raise
+    mark('V4_UNUSED_COPIES_PRESERVED')
+    return previous
 
 
-def copy_release(paths,raw,entries,web):
+def copy_release(paths,raw,entries,web,stage):
     roots={'backend':Path(paths['full-api']),'web':Path(paths['dev-web'])}
     for name,dst in roots.items():
         src=rel.OLD[name]
         require(dst.parent==src.parent and dst.parent.resolve()==dst.parent and not os.path.lexists(dst),'destination')
-        ignore=shutil.ignore_patterns('__pycache__','*.pyc') if name=='backend' else lambda d,n: {'.next'} if Path(d)==src else set()
-        shutil.copytree(src,dst,symlinks=True,ignore=ignore)
+        if name=='web':
+            modules=stage.dependency_root(src,src.parent)
+            print('SOURCE_NODE_MODULES_LINKED',(src/'node_modules').is_symlink(),flush=True)
+            require(stage.copy_sources(src,dst,False,modules)==0,'web omissions')
+            check_local_modules(stage,dst)
+        else:
+            shutil.copytree(src,dst,symlinks=True,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
     rel.overlay(raw,entries,roots)
     for part in ('package.json','package-lock.json','next.config.ts'):
         require((web/part).read_bytes()==(roots['web']/part).read_bytes(),'website metadata drift')
@@ -334,7 +305,13 @@ def ensure_origin(routes):
 def start(paths,routes,ids=None):
     verify_paths(paths)
     ctl('start',*[unit(k) for k in SERVICE])
-    wait_for(lambda:health(paths,routes),50,'health')
+    def ready():
+        for k in SERVICE:
+            if prop(unit(k),'ActiveState')=='failed':
+                print('FAILED_SERVICE',k,'STATUS',prop(unit(k),'ExecMainStatus'),flush=True)
+                raise RuntimeError('startup failed '+k)
+        return health(paths,routes)
+    wait_for(ready,50,'health')
     time.sleep(3)
     require(health(paths,routes),'unstable')
     if ids is not None: verify_restart(paths,ids)
@@ -354,9 +331,8 @@ def switch(record,drafts,routes,ids,undo=False):
         mark('DRAIN')
         stop()
         if not undo:
-            mark('APPLY_0010')
-            require(rel.schema_check(),'changed database')
-            database_step(ids,True)
+            mark('RECHECK_EXISTING_0010')
+            require(rel.schema_check(after=True),'changed database')
         mark('SWITCH_UNITS')
         rel.switch_files(ROOT,drafts,undo)
         changed=True
@@ -379,7 +355,7 @@ def switch(record,drafts,routes,ids,undo=False):
 def main():
     global rel
     require(os.getuid()==0 and socket.gethostname()=='vps-746cb6a8','host')
-    require(len(sys.argv)==3 and sys.argv[1] in ('--retry-v2','--rollback'),'mode')
+    require(len(sys.argv)==3 and sys.argv[1] in ('--resume-v4','--rollback'),'mode')
     undo=sys.argv[1]=='--rollback'
     os.umask(0o077)
     lock=open('/run/act-r1-deploy.lock','a')
@@ -387,7 +363,7 @@ def main():
     import types
     rel=types.ModuleType('r1')
     raw=Path(__file__).with_name('release.py').read_bytes()
-    require(hashlib.sha256(raw).hexdigest()=='b8e62f24be96a3a51d97e305b6f153a7b0f0e6b41bf6f2e843ab7a2c8eadddcc','release helper')
+    require(hashlib.sha256(raw).hexdigest()=='8004e285ad312e9926ccc4118e951e3e9345da6b9c87dd16b81f5c7656a9d817','release helper')
     exec(compile(raw,'release.py','exec'),rel.__dict__)
     out=Path(sys.argv[2])
     require(re.fullmatch('/var/tmp/act-r1-[a-z0-9_]{8}',str(out)),'folder')
@@ -426,40 +402,45 @@ def main():
     mark('CHECK_BASELINE')
     require(active(TIMER) and health(old,r),'previous health')
     ensure_origin(r)
-    require(rel.schema_check(),'database')
+    require(rel.schema_check(after=True),'database')
     values=rel.public_config(rel.OLD['web'],process_env('dev-web'))
     require(rel.public_parity(rel.OLD['web'],values)==rel.public_parity(web,values),'public config')
     env=process_env('full-api')
     verify_paths(old)
-    preserve_v2(new,entries)
+    v4_state()
+    previous=preserve_copies(new,entries)
     mark('PREPARE_VERSIONED_PATHS')
     # No automatic deletion. Set failed, unused copies aside to allow retry.
     try:
-        copy_release(new,archive,entries,web)
+        copy_release(new,archive,entries,web,s)
+        mark('TEST_INSTALLED_WEBSITE')
+        private_probe(new)
         mark('CHECK_DJANGO_PLAN')
-        ids=django_read(env,new)
-        database_step(ids,False)
+        ids=read_installed_schema(env,new)
+        mark('EXISTING_0010_VERIFIED')
         mark('RUN_ENCRYPTED_BACKUP')
         backup()
         c.service_check(record)
         b.validated(rel.BUNDLE,rel.OLD)
-        require(rel.schema_check() and health(old,r) and origin_ready(r),'recheck')
+        require(rel.schema_check(after=True) and health(old,r) and origin_ready(r),'recheck')
     except BaseException:
         for name in ('full-api','dev-web'):
             p=Path(new[name])
             if p.is_dir() and not p.is_symlink() and p.stat().st_uid==0 and p.resolve()==p:
                 dest=Path(tempfile.mkdtemp(prefix='.r1-unused-',dir=p.parent))
                 p.rename(dest/p.name)
+        for dst,saved in previous.items():
+            if not os.path.lexists(dst): saved.rename(dst)
         raise
     mark('RECOVERY_FILES')
     recovery=Path(tempfile.mkdtemp(prefix='act-r1-recovery-',dir='/root'))
-    for name in ('activate.py','release.py'):
+    for name in ('activate.py','release.py','web_exit.py'):
         shutil.copyfile(Path(__file__).with_name(name),recovery/name)
     (recovery/'rollback').write_text('#!/bin/sh\nexec /usr/bin/python3 -IB '+str(recovery/'activate.py')+' --rollback '+str(out)+'\n')
     (recovery/'rollback').chmod(0o700)
     print('RECOVERY_DIRECTORY',recovery,flush=True)
     mark('FINAL_DJANGO_PLAN')
-    require(django_read(process_env('full-api'),new)==ids,'pre-drain identity')
+    require(read_installed_schema(process_env('full-api'),new)==ids,'pre-drain identity')
     switch(record,drafts,r,ids)
 
 if __name__=='__main__':
