@@ -16,12 +16,12 @@ class Activation(unittest.TestCase):
         self.routes=Mock()
         for p in [patch.object(a,'ROOT',self.root),patch.object(a,'rel',release,create=True),
                   patch.object(release,'schema_check',return_value=True),patch.object(a,'ctl'),
-                  patch.object(a,'stop'),patch.object(a,'start',self.start),patch.object(a,'django',self.db)]:
+                  patch.object(a,'stop'),patch.object(a,'start',self.start),patch.object(a,'database_step',self.db)]:
             p.start()
             self.addCleanup(p.stop)
 
     def switch(self,undo=False):
-        a.switch(self.record,self.files,self.routes,{},undo)
+        a.switch(self.record,self.files,self.routes,None if undo else (1,2,3),undo)
 
     def test_both_directions(self):
         self.switch()
@@ -86,8 +86,30 @@ class MigrationBoundary(unittest.TestCase):
                 a.migration_sql((value,20,30),True)
 
     def test_post_check(self):
-        with patch.object(a,'django_read',side_effect=[(1,2,3),(1,2,4)]),patch.object(a,'runner') as run:
+        with patch.object(a,'django_read',return_value=(1,2,4)) as read,patch.object(a,'process_env',return_value={'fresh':'yes'}):
             with self.assertRaisesRegex(RuntimeError,'identity'):
-                a.django({}, {}, True)
+                a.verify_restart({},(1,2,3))
+            read.assert_called_once_with({'fresh':'yes'},{},True)
+
+    def test_no_django_in_drain(self):
+        with patch.object(a,'django_read',side_effect=AssertionError),patch.object(a,'runner') as run:
+            a.database_step((1,2,3),True)
             self.assertIn('15/act',run.call_args.args[0])
             self.assertIn(b'CREATE TABLE',run.call_args.kwargs['input'])
+
+    def test_check_before_timer(self):
+        with patch.object(a,'verify_paths'),patch.object(a,'health',return_value=True),patch.object(a.time,'sleep'),patch.object(a,'ctl') as ctl,patch.object(a,'verify_restart',side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                a.start({},None,(1,2,3))
+            self.assertEqual(ctl.call_count,1)
+            self.assertNotIn(a.TIMER,ctl.call_args.args)
+
+    def test_v2_log(self):
+        log=Mock()
+        log.resolve.return_value=log
+        log.stat.return_value.st_uid=0
+        log.read_bytes.return_value=b'DJANGO_ERROR RuntimeError\nINTERRUPTED_AT APPLY_0010\nRECOVERY\nPREVIOUS_SERVICE_PATHS_RESTORED\nSTOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError migration refused\n'
+        a.check_v2_log(log)
+        log.read_bytes.return_value+=b'R1_ACTIVATED_HEALTHY\n'
+        with self.assertRaises(RuntimeError):
+            a.check_v2_log(log)

@@ -154,7 +154,7 @@ print('MIGRATION_OK')
 def django_read(env,paths,verify=False):
     account=pwd.getpwnam('act')
     clean={k:v for k,v in env.items() if not k.startswith(('NOTIFY_','WATCHDOG_','LISTEN_','INVOCATION_','JOURNAL_','SYSTEMD_'))}
-    old=str(rel.OLD['backend'])
+    old=paths['full-api'] if verify else str(rel.OLD['backend'])
     parts=clean.get('PYTHONPATH','').split(':')
     require(parts.count(old)==1,'runtime path')
     parts[parts.index(old)]=paths['full-api']
@@ -194,6 +194,9 @@ def migration_sql(ids,apply):
         EXECUTE format('ALTER TABLE public.trips_pickupapproach OWNER TO %I',owner_name);
         REVOKE ALL ON TABLE public.trips_pickupapproach FROM PUBLIC;
         EXECUTE format('GRANT SELECT, INSERT ON TABLE public.trips_pickupapproach TO %I',api_name);
+        IF NOT has_table_privilege(api_name,'public.trips_pickupapproach','SELECT')
+           OR NOT has_table_privilege(api_name,'public.trips_pickupapproach','INSERT')
+        THEN RAISE EXCEPTION 'R1 access failed'; END IF;
         INSERT INTO public.django_migrations(app,name,applied)
             VALUES ('trips','0010_pickup_approach',CURRENT_TIMESTAMP);
     """ if apply else ''
@@ -228,8 +231,7 @@ def migration_sql(ids,apply):
     COMMIT;
     """
 
-def django(env,paths,apply=False):
-    ids=django_read(env,paths)
+def database_step(ids,apply):
     sql=migration_sql(ids,apply)
     try:
         runner(['/usr/sbin/runuser','-u','postgres','--','/usr/bin/psql','--cluster','15/act',
@@ -239,7 +241,43 @@ def django(env,paths,apply=False):
         raise RuntimeError('0010 database guard or transaction failed') from None
     if apply:
         mark('0010_COMMITTED')
-        require(django_read(env,paths,True)==ids,'post-migration identity')
+
+def verify_restart(paths,ids):
+    mark('CHECK_RESTARTED_DJANGO')
+    require(django_read(process_env('full-api'),paths,True)==ids,'post-migration identity')
+    mark('MIGRATION_VERIFIED')
+
+def preserve_v2(paths,entries):
+    # Only set aside the two unpublished copies left by the recorded V2 failure.
+    log=Path('/root/act-r1-activation.1UGVjrQf/activation.log')
+    check_v2_log(log)
+    preserve_copies(paths,entries)
+
+def check_v2_log(log):
+    require(log.resolve()==log and log.stat().st_uid==0 and log.read_bytes().splitlines()[-4:]==[
+        b'INTERRUPTED_AT APPLY_0010',b'RECOVERY',b'PREVIOUS_SERVICE_PATHS_RESTORED',
+        b'STOP PREVIOUS_SERVICE_PATHS_RESTORED RuntimeError migration refused'],'unexpected V2 state')
+
+def preserve_copies(paths,entries):
+    roots={'backend':Path(paths['full-api']),'web':Path(paths['dev-web'])}
+    for name,dst in roots.items():
+        require(dst.parent==rel.OLD[name].parent and dst!=rel.OLD[name] and dst.resolve()==dst
+                and dst.is_dir() and dst.stat().st_uid==0,'unexpected V2 destination')
+    for key,(_,digest) in entries.items():
+        area,rest=key.split('/',1)
+        f=roots[area]/rest
+        require(f.resolve()==f and rel.sha(f.read_bytes())==digest,'V2 file drift')
+    build=roots['web']/'.next'
+    require(build.resolve()==build and rel.build_digest(build)==DIGEST,'V2 build drift')
+    for proc in Path('/proc').glob('[0-9]*/cwd'):
+        try: cwd=Path(os.readlink(proc))
+        except (FileNotFoundError,ProcessLookupError): continue
+        require(not any(cwd.is_relative_to(d) for d in roots.values()),'V2 still in use')
+    for dst in roots.values():
+        saved=Path(tempfile.mkdtemp(prefix='.r1-unused-',dir=dst.parent))
+        dst.rename(saved/dst.name)
+    mark('V2_UNUSED_COPIES_PRESERVED')
+
 
 def copy_release(paths,raw,entries,web):
     roots={'backend':Path(paths['full-api']),'web':Path(paths['dev-web'])}
@@ -280,16 +318,17 @@ def stop():
     ctl('stop',*[unit(k) for k in SERVICE])
     require(all(not active(unit(k)) for k in SERVICE),'stop failed')
 
-def start(paths,routes):
+def start(paths,routes,ids=None):
     verify_paths(paths)
     ctl('start',*[unit(k) for k in SERVICE])
     wait_for(lambda:health(paths,routes),50,'health')
     time.sleep(3)
     require(health(paths,routes),'unstable')
+    if ids is not None: verify_restart(paths,ids)
     ctl('start',TIMER)
     require(active(TIMER),'timer')
 
-def switch(record,drafts,routes,env,undo=False):
+def switch(record,drafts,routes,ids,undo=False):
     old,new=make_paths(record,True),make_paths(record)
     changed=False
     try:
@@ -298,14 +337,13 @@ def switch(record,drafts,routes,env,undo=False):
         if not undo:
             mark('APPLY_0010')
             require(rel.schema_check(),'changed database')
-            django(env,new,True)
-            mark('MIGRATION_VERIFIED')
+            database_step(ids,True)
         mark('SWITCH_UNITS')
         rel.switch_files(ROOT,drafts,undo)
         changed=True
         ctl('daemon-reload')
         mark('VERIFY_SERVICES')
-        start(old if undo else new,routes)
+        start(old if undo else new,routes,ids)
     except BaseException:
         failed=phase
         print('INTERRUPTED_AT',failed,flush=True)
@@ -322,7 +360,7 @@ def switch(record,drafts,routes,env,undo=False):
 def main():
     global rel
     require(os.getuid()==0 and socket.gethostname()=='vps-746cb6a8','host')
-    require(len(sys.argv)==3 and sys.argv[1] in ('--activate','--rollback'),'mode')
+    require(len(sys.argv)==3 and sys.argv[1] in ('--retry-v2','--rollback'),'mode')
     undo=sys.argv[1]=='--rollback'
     os.umask(0o077)
     lock=open('/run/act-r1-deploy.lock','a')
@@ -360,7 +398,6 @@ def main():
         build=rel.sha(c.read(web/'.next/BUILD_ID'))) and rel.build_digest(web/'.next')==DIGEST,'digest')
     archive,_=b.validated(rel.BUNDLE,rel.OLD)
     for k in record:
-        require(not os.path.lexists(new[k]),'destination exists')
         proposed,_,_=b.snapshot(k,old[k],new[k],c.show,r.preview)
         require(proposed.encode()==drafts[k],'proposal')
     startup=prop(unit('full-api'),'ExecStartPre')
@@ -373,12 +410,15 @@ def main():
     values=rel.public_config(rel.OLD['web'],process_env('dev-web'))
     require(rel.public_parity(rel.OLD['web'],values)==rel.public_parity(web,values),'public config')
     env=process_env('full-api')
+    verify_paths(old)
+    preserve_v2(new,entries)
     mark('PREPARE_VERSIONED_PATHS')
     # No automatic deletion. Set failed, unused copies aside to allow retry.
     try:
         copy_release(new,archive,entries,web)
         mark('CHECK_DJANGO_PLAN')
-        django(env,new)
+        ids=django_read(env,new)
+        database_step(ids,False)
         mark('RUN_ENCRYPTED_BACKUP')
         backup()
         c.service_check(record)
@@ -398,7 +438,9 @@ def main():
     (recovery/'rollback').write_text('#!/bin/sh\nexec /usr/bin/python3 -IB '+str(recovery/'activate.py')+' --rollback '+str(out)+'\n')
     (recovery/'rollback').chmod(0o700)
     print('RECOVERY_DIRECTORY',recovery,flush=True)
-    switch(record,drafts,r,env)
+    mark('FINAL_DJANGO_PLAN')
+    require(django_read(process_env('full-api'),new)==ids,'pre-drain identity')
+    switch(record,drafts,r,ids)
 
 if __name__=='__main__':
     try:
