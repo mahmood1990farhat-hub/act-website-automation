@@ -24,3 +24,11 @@ The explicit `--stage` mode checks the running service paths and input fingerpri
 ## Still required
 
 Confirm the OVH rehearsal, review the release candidate and obtain separate live approval. A full website test should follow a fresh quote through a Stripe TEST payment, booking, email, PDF, admin view, driver assignment, tracking and completion. Confirm that the retained internal breakdown is available to authorised ACT staff, and only the driver's net earnings appear in the driver report. No merge, deployment, commercial rate changes or historical document regeneration are part of this rehearsal.
+
+## Activation preparation
+
+The owner subsequently supplied an OVHcloud receipt confirming the pinned 15-file overlay, 19 backend tests, passenger fare tests and a successful isolated Next.js build. This is staging evidence only.
+
+`activate.py --activate` is intended exclusively for a separately approved live switch. It uses the reviewed R1 service health, database identity, backup and private build helpers. It builds with the existing public settings and checks compiled key parity, creates versioned releases, validates the new cache permissions, and obtains a fresh encrypted backup before it stops services. It adds only the R2 overrides, preserves the R1 overrides and attempts automatic R1 recovery if the switch or health check fails. The existing migrations and trip ledger are checked read-only. It never migrates the database. There is no pricing or payout calculation change. Do not start a journey or payment test during the switch.
+
+Run `python3 -B -m unittest test_activate test_stage` for synthetic override, cache, host and rollback guard checks. The activation code has not yet run on OVHcloud. A live approval is still required, followed by an integrated Stripe TEST booking and journey.
