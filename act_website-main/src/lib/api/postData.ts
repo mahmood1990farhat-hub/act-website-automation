@@ -60,6 +60,9 @@ export async function postData<T>({
         }
       }
       const err = await response.json();
+      if (response.status === 409 && err?.code === "quote_changed") {
+        throw Object.assign(new Error("Quote changed"), { code: "quote_changed" });
+      }
       // Only show error toast if noToast is false (explicitly requested)
       if (!noToast) {
         toast.error(extract_error(err));
@@ -76,7 +79,7 @@ export async function postData<T>({
     }
     return data;
   } catch (error) {
-    console.error("Error posting data:", error);
+    if ((error as {code?: string})?.code !== "quote_changed") console.error("Error posting data:", error);
     throw error;
   }
 }

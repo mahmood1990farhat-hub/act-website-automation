@@ -41,6 +41,7 @@ function flatten(node) {
 }
 async function check(locale,amount) {
   const events = [];
+  const requests = [];
   const deps = {
     "@/lib/vehicle-presentation":{vehicleExample:()=>"",passengerCapacityLabel:()=>""},
     "../../../../i18n.config":{localizedVehicleValue:()=>""},
@@ -51,7 +52,11 @@ async function check(locale,amount) {
     "./booking-text":{bookingText:(_,s)=>s},
     "@/lib/minutesToTimeString":{MinutesToTimeString:()=>""},
     "@/lib/passenger-fare":api,
-    "@/lib/api/postData":{postData:async()=>({price_breakdown:{total_cost:amount},client_secret:"synthetic"})}
+    "@/lib/api/postData":{postData:async({body})=>{
+      requests.push(body);
+      if (amount==="stale") throw Object.assign(new Error("changed"),{code:"quote_changed"});
+      return {price_breakdown:{total_cost:amount},client_secret:amount==="no-secret" ? "" : "synthetic"};
+    }}
   };
   const Choose = load(components+"bookTaxi/ChooseCar.tsx",deps).default;
   for (const passengerCount of [1,4,5]) {
@@ -75,15 +80,21 @@ async function check(locale,amount) {
   const strings = tree.filter(v=>typeof v==="string").join(" ");
   assert.ok(strings.includes(fareText(4066,locale)));
   assert.doesNotMatch(strings,/FORBIDDEN|33\.88|6\.78|commercial uplift|ضريبة/i);
-  await tree.find(n=>n?.props?.onClick?.name==="onSubmit").props.onClick();
-  if (amount==="40.66") assert.deepEqual(events.slice(-3),["synthetic",40.66,8]);
+  const submit = tree.find(n=>n?.props?.onClick?.name==="onSubmit").props.onClick;
+  await Promise.all([submit(),submit()]);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].quoted_total_pence,4066);
+  for(const field of ["transfer_fare","regular_vat","total_cost","min_adjustment"]) {
+    assert.ok(!(field in requests[0]));
+  }
+  if (amount==="40.66") assert.deepEqual(events.filter(v=>typeof v!=="boolean").slice(-3),["synthetic",40.66,8]);
   else {
-    assert.ok(events.includes("quoteChanged"));
+    assert.ok(events.includes(amount==="no-secret" ? "paymentStartFailed" : "quoteChanged"));
     assert.ok(!events.includes(8) && !events.includes("synthetic"));
   }
 }
 (async()=>{
-  for (const locale of ["en","ar"]) for (const amount of ["40.66",40.67,40.65,undefined]) await check(locale,amount);
+  for (const locale of ["en","ar"]) for (const amount of ["40.66",40.67,40.65,undefined,"no-secret","stale"]) await check(locale,amount);
   for(const file of ["bookTaxi/index","bookTaxi/ChooseCar","stripe/CheckoutForm"]) {
     const source=fs.readFileSync(components+file+".tsx","utf8");
     assert.equal(ts.createSourceFile(file+".tsx",source,ts.ScriptTarget.Latest).parseDiagnostics.length,0);

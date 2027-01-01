@@ -5,48 +5,41 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import AllowAny
 from apps.vehicle.models import VehicleType
 from apps.vehicle.catalog import luggage_patterns_for_vehicle, vehicle_accepts_luggage
-from django.utils.translation import gettext as _ , activate
-from ..serializers import TripSerializer 
-from utils.common import get_locale , remove_empty_values , is_past_datetime , get_route_with_distance , validate_int_value
+from django.utils.translation import activate
+from ..serializers import TripSerializer
+from utils.common import get_locale, remove_empty_values, get_route_with_distance
 from utils.calculate_cost import calculate_total_cost
 from utils.utils_trip import prepare_trip_data
 from apps.pricing.services.extra_service_resolver import apply_meet_and_greet_pricing
 from utils.common.error_handlers import (
     create_validation_error_response,
-    create_exception_error_response,
     get_bilingual_error_message
 )
-import stripe
-from django.conf import settings
+import logging
 
-stripe.api_key = settings.STRIPE_SECRET_KEY
+logger = logging.getLogger(__name__)
 
-        
+
 class CalculateTripCostView(EMADBaseView):
     http_method_names = ['post']
     permission_classes = [AllowAny]
 
     def handle_post(self, request):
-        debug_vehicle_results = []
-
         try:
-            return self._handle_post(request, debug_vehicle_results)
-        except Exception as e:
-            return self._unexpected_error_response(e, debug_vehicle_results)
+            return self._handle_post(request)
+        except Exception as exc:
+            logger.error("Vehicle quote failed (%s)", type(exc).__name__)
+            return Response({
+                "success": False,
+                "message": get_bilingual_error_message(
+                    "Unable to calculate trip cost.", "تعذر حساب تكلفة الرحلة.",
+                    get_locale(request=request),
+                ),
+                "data": None,
+                "pagination": None,
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-    def _unexpected_error_response(self, error, debug_vehicle_results):
-        return Response({
-            "success": False,
-            "message": "Unable to calculate trip cost.",
-            "data": {
-                "detail": str(error),
-                "error_type": type(error).__name__,
-                "debug_vehicle_results": debug_vehicle_results,
-            },
-            "pagination": None,
-        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
-
-    def _handle_post(self, request, debug_vehicle_results):
+    def _handle_post(self, request):
         locale = get_locale(request=request)
         activate(locale)
 
@@ -95,14 +88,8 @@ class CalculateTripCostView(EMADBaseView):
             ):
                 continue
 
-            vehicle_debug = {
-                "vehicle_type_id": car_type_obj.id,
-                "vehicle_name": car_type_obj.name_en,
-                "max_passengers_count": car_type_obj.max_passengers_count,
-                "icon_url": request.build_absolute_uri(car_type_obj.icon.url) if car_type_obj.icon else None,
-            }
             try:
-                total_cost, regular_vat, airport_vat, base_trip_cost, min_adjustment = calculate_total_cost(
+                total_cost, _, airport_vat, _, _ = calculate_total_cost(
                     trip_time_obj,
                     car_type_obj.code,
                     distance_miles,
@@ -124,8 +111,6 @@ class CalculateTripCostView(EMADBaseView):
                     manual_airport_id=data.get('airport'),
                 )
                 total_cost = extra_pricing['total_cost']
-                transfer_fare = round(base_trip_cost + min_adjustment, 2)
-                # regular_vat = round(regular_vat + min_adjustment, 2)
                 car_type_list.append({
                     "id": car_type_obj.id,
                     "code": car_type_obj.code,
@@ -137,62 +122,17 @@ class CalculateTripCostView(EMADBaseView):
                     "max_passengers_count": car_type_obj.max_passengers_count,
                     "luggage_patterns": [list(pattern) for pattern in luggage_patterns_for_vehicle(car_type_obj.code, passengers_count)],
                     "total_cost": total_cost,
-                    'regular_vat': regular_vat,
-                    'airport_vat': airport_vat,
-                    'base_trip_cost': base_trip_cost,
-                    'transfer_fare': transfer_fare,
-                    'min_adjustment': min_adjustment,
                     'airport_access_fee': airport_vat,
                     'meet_and_greet_available': extra_pricing['available'],
                     'meet_and_greet_fee': float(extra_pricing['meet_and_greet_fee']),
                     'meet_and_greet_total': float(extra_pricing['meet_and_greet_total']),
                     'meet_and_greet_available_fee': float(extra_pricing['meet_and_greet_available_fee']),
                 })
-                vehicle_debug.update({
-                    "status": "ok",
-                    "total_cost": total_cost,
-                    "base_trip_cost": base_trip_cost,
-                    "regular_vat": regular_vat,
-                    "airport_vat": airport_vat,
-                    "min_adjustment": min_adjustment,
-                    "meet_and_greet_fee": float(extra_pricing['meet_and_greet_fee']),
-                })
-            except ValueError as e:
-                # Handle "No rate found" error - distance too long or unsupported car type
-                error_msg = str(e)
-                vehicle_debug.update({
-                    "status": "failed",
-                    "error_type": type(e).__name__,
-                    "error_message": error_msg,
-                })
-                if "No rate found" in error_msg:
-                    # Distance exceeds maximum supported distance (90 miles)
+            except (ValueError, ValidationError) as exc:
+                if isinstance(exc, ValueError) and "No rate found" in str(exc):
                     distance_too_long = True
-                    failed_car_types.append(car_type_obj.name_en)
-                else:
-                    # Other ValueError (e.g., unsupported car type) - skip this car type
-                    failed_car_types.append(car_type_obj.name_en)
-                    continue
-            except ValidationError as ve:
-                # Handle ValidationError from calculate_total_cost (e.g., unsupported car type) - skip this car type
-                vehicle_debug.update({
-                    "status": "failed",
-                    "error_type": type(ve).__name__,
-                    "error_message": str(ve.detail if hasattr(ve, 'detail') else ve),
-                })
                 failed_car_types.append(car_type_obj.name_en)
-                continue
-            except Exception as e:
-                vehicle_debug.update({
-                    "status": "failed",
-                    "error_type": type(e).__name__,
-                    "error_message": str(e),
-                })
-                failed_car_types.append(car_type_obj.name_en)
-                raise
-            finally:
-                debug_vehicle_results.append(vehicle_debug)
-        
+
         # If distance is too long for all car types, return error
         if distance_too_long and len(car_type_list) == 0:
             message = get_bilingual_error_message(
@@ -201,7 +141,7 @@ class CalculateTripCostView(EMADBaseView):
                 locale
             )
             return create_validation_error_response(
-                {'details': message, 'debug_vehicle_results': debug_vehicle_results},
+                {'details': message},
                 locale,
                 get_bilingual_error_message(
                     'Error calculating trip cost',
@@ -225,7 +165,7 @@ class CalculateTripCostView(EMADBaseView):
                     locale
                 )
             return create_validation_error_response(
-                {'details': message, 'debug_vehicle_results': debug_vehicle_results},
+                {'details': message},
                 locale,
                 get_bilingual_error_message(
                     'Error calculating trip cost',
@@ -241,5 +181,4 @@ class CalculateTripCostView(EMADBaseView):
             "distance_miles": distance_miles,
             "expected_trip_duration_minutes": res['duration_minutes'],
             "distance_meters": res['distance_meters'],
-            "debug_vehicle_results": debug_vehicle_results,
         }, status=status.HTTP_200_OK)

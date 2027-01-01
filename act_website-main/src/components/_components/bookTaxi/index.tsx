@@ -163,12 +163,8 @@ export type VehicleType = {
   icon_url: string | null;
   max_passengers_count: number;
   luggage_patterns: [number, number][];
-  airport_vat: number;
+  airport_vat?: number;
   airport_access_fee: number;
-  base_trip_cost: number;
-  transfer_fare: number;
-  min_adjustment: number;
-  regular_vat: number;
   total_cost: number;
   meet_and_greet_available?: boolean;
   meet_and_greet_fee?: number;

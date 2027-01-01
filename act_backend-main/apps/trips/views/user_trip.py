@@ -119,7 +119,7 @@ class LatestCompletedTripView(EMADBaseView):
             .order_by("-created_at")
         )
 
-        serializer = TripSerializer(latest_trip , many = True)
+        serializer = TripSerializer(latest_trip, many=True, context={"account_type": "passenger"})
         return Response(serializer.data)
 
 

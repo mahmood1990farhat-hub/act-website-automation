@@ -74,7 +74,8 @@ def localized_document_context(trip, kind, refund_message="", driver=None, downl
     add("pickup", location("pickup")); add("dropoff", location("dropoff"))
     # ISO date and 24-hour pickup time are unambiguous for international guests.
     add("date", trip.trip_date.isoformat()); add("time", trip.trip_time.strftime("%H:%M"))
-    add("cost", f"GBP {trip.cost:.2f}")
+    if kind not in ("booking", "cancellation"):
+        add("cost", f"GBP {trip.cost:.2f}")
     for key in ("adults", "children", "infants"):
         add(key, details["passenger_counts"][key])
     add("total_passengers", details["passenger_counts"]["total"])
@@ -90,12 +91,6 @@ def localized_document_context(trip, kind, refund_message="", driver=None, downl
     add("notes", extra_raw.get("notes_to_driver") or labels["none"])
     add("extras", details["extra_services"] if raw.get("extra_services") else labels["none"])
     if kind in ("booking", "cancellation"):
-        add("fare", f'GBP {getattr(trip, "base_trip_cost", None) or trip.cost:.2f}')
-        add("uplift", f'GBP {getattr(trip, "regular_vat", None) or 0:.2f}')
-        if getattr(trip, "airport_vat", None):
-            add("airport_fee", f'GBP {trip.airport_vat:.2f}')
-        if getattr(trip, "min_adjustment", None):
-            add("minimum_adjustment", f'GBP {trip.min_adjustment:.2f}')
         add("total", f"GBP {trip.cost:.2f}")
         add("payment_method", labels["card_payment"] if payment_method == "Card Payment" else payment_method)
         if getattr(trip, "card_brand", None):

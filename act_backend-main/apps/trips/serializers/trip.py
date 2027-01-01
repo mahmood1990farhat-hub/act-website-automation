@@ -23,7 +23,21 @@ def _format_snapshot_phone(country_code, phone):
     return " ".join(part for part in [dial_code, phone_number] if part)
 
 
-class TripSerializer(serializers.ModelSerializer):
+class PassengerFareFields:
+    """Keep the passenger price and omit private calculations on passenger reads."""
+    def get_fields(self):
+        fields = super().get_fields()
+        if self.context.get("account_type") == "passenger":
+            for field in (
+                "regular_vat", "airport_vat", "base_trip_cost", "min_adjustment",
+                "transfer_fare", "price_breakdown", "driver_earnings",
+                "driver_commission_percentage", "stripe_payment_intent",
+            ):
+                fields.pop(field, None)
+        return fields
+
+
+class TripSerializer(PassengerFareFields, serializers.ModelSerializer):
     stop_points = StopPointSerializer(many=True, required=False, write_only=True)
 
     class Meta:
@@ -227,7 +241,7 @@ class TripSerializer(serializers.ModelSerializer):
         return attrs
 
 
-class TripWithStopPointBasicSerializer(serializers.ModelSerializer):
+class TripWithStopPointBasicSerializer(PassengerFareFields, serializers.ModelSerializer):
     stop_points = StopPointSerializer(many=True, read_only=True)
     airport_info = AirportSerializer(source='airport', read_only=True)
     # Override passenger and car_type to return full objects instead of IDs
@@ -336,7 +350,7 @@ class TripWithStopPointBasicSerializer(serializers.ModelSerializer):
         }
 
 
-class TripWithStopPointSerializer(serializers.ModelSerializer):
+class TripWithStopPointSerializer(PassengerFareFields, serializers.ModelSerializer):
     stop_points = StopPointSerializer(many=True, read_only=True)
 
     airport_info = AirportSerializer(source='airport', read_only=True)

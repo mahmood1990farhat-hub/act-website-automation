@@ -251,10 +251,12 @@ export default function CheckoutForm({
     return false;
   };
 
+  const confirming = useRef(false);
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    if (!stripe || !elements || paymentCaptured || !paymentPence) return;
+    if (confirming.current || !stripe || !elements || paymentCaptured || !paymentPence || !isFormValid) return;
+    confirming.current = true;
 
     setLoading(true);
     setErrorMsg("");
@@ -300,6 +302,7 @@ export default function CheckoutForm({
         setErrorMsg(runtimeText(locale, "paymentUnknown"));
       }
     } finally {
+      confirming.current = false;
       setLoading(false);
     }
   };

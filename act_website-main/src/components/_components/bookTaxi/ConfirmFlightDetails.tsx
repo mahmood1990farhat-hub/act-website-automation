@@ -2,7 +2,7 @@ import { fareSummary, fareText, matchesQuote } from "@/lib/passenger-fare";
 import { runtimeText } from "@/lib/customer-runtime";
 import { LANGUAGE_CHANGE_EVENT } from "@/lib/booking-language-draft";
 import { customerText } from "@/lib/customer-text";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { bookingText } from "./booking-text";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -85,6 +85,7 @@ export default function ModernConfirmFlightDetails({
 	locale,
 }: typeProps) {
 	const [token, setToken] = useState<string | undefined>();
+	const submitting = useRef(false);
 	const [isLoading, setIsLoading] = useState(false);
   const [paymentError, setPaymentError] = useState<"" | "quoteChanged" | "paymentStartFailed">("");
   useEffect(() => {
@@ -141,8 +142,9 @@ export default function ModernConfirmFlightDetails({
 	};
 
 	const onSubmit = async () => {
-		if (!fare || isLoading || paymentError === "quoteChanged") return;
-    setPaymentError("");
+		if (!fare || submitting.current || isLoading || paymentError === "quoteChanged") return;
+		submitting.current = true;
+		setPaymentError("");
 		setIsLoading(true);
 		const stop_points = data.routePoints
 			.filter((p) => p.type === "stop")
@@ -184,6 +186,7 @@ export default function ModernConfirmFlightDetails({
 		// }
 
 		const bodyData: any = {
+			quoted_total_pence: fare.total,
 			pickup_location,
 			dropoff_location,
 			trip_date: data.date,
@@ -241,8 +244,11 @@ export default function ModernConfirmFlightDetails({
 					...bodyData,
 				},
 			});
-			setIsLoading(false);
-			if (!res.client_secret || !matchesQuote(data.total_cost, res.price_breakdown?.total_cost)) {
+			if (typeof res?.client_secret !== "string" || !res.client_secret.trim()) {
+				setPaymentError("paymentStartFailed");
+				return;
+			}
+			if (!matchesQuote(data.total_cost, res.price_breakdown?.total_cost)) {
 				setPaymentError("quoteChanged");
 				return;
 			}
@@ -250,8 +256,10 @@ export default function ModernConfirmFlightDetails({
 			setPaymentTotal(fare.total / 100);
 			setStep(8);
 		} catch (error) {
-			console.error(error);
-      setPaymentError("paymentStartFailed");
+			setPaymentError((error as {code?: string})?.code === "quote_changed"
+				? "quoteChanged" : "paymentStartFailed");
+		} finally {
+			submitting.current = false;
 			setIsLoading(false);
 		}
 	};
@@ -273,6 +281,7 @@ export default function ModernConfirmFlightDetails({
       {/* Back Button */}
 			<div className="mb-6">
 				<Button
+					disabled={isLoading}
 					onClick={() => setStep(6)}
 					variant="outline"
 					size="lg"
@@ -301,7 +310,7 @@ export default function ModernConfirmFlightDetails({
 								<Button
 									variant="ghost"
 									size="sm"
-									onClick={editDatelis}
+									disabled={isLoading} onClick={editDatelis}
 									className="text-[#22C822] hover:bg-[#22C822]/10 hover:text-white h-8 px-2 cursor-pointer"
 								>
 									<Edit2 className="w-4 h-4 mr-1" />
@@ -687,7 +696,7 @@ export default function ModernConfirmFlightDetails({
 					{(paymentError || !fare) && (
 						<div role="alert" className="text-white">
 							<p>{runtimeText(locale, paymentError || "quoteChanged")}</p>
-							<button type="button" className="underline text-yellow-300" onClick={editDatelis}>{runtimeText(locale, "newQuote")}</button>
+							<button type="button" className="underline text-yellow-300" disabled={isLoading} onClick={editDatelis}>{runtimeText(locale, "newQuote")}</button>
 						</div>
 					)}
 					<div className="space-y-4">

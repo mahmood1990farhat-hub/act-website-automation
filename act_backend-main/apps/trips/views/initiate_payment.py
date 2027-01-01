@@ -99,6 +99,21 @@ def calculate_authoritative_payment_price(data, car_type, distance_miles, bookin
     )
 
 
+def passenger_payment_summary(breakdown):
+    # PendingPayment retains the complete accounting breakdown for fulfilment.
+    return {name: breakdown[name] for name in (
+        "total_cost", "airport_access_fee", "meet_and_greet_fee", "meet_and_greet_total",
+    )}
+
+
+def quoted_total_matches(payload, amount_in_cents):
+    # Older clients omit the assertion. The server always sets the amount.
+    if "quoted_total_pence" not in payload:
+        return True
+    expected = payload["quoted_total_pence"]
+    return type(expected) is int and expected > 0 and expected == amount_in_cents
+
+
 class InitiatePaymentView(EMADBaseView):
     permission_classes = [IsVerifiedAndProfileCompleted, IsPassenger]
     http_method_names = ['post']
@@ -107,7 +122,8 @@ class InitiatePaymentView(EMADBaseView):
         locale = get_locale(request=request)
         activate(locale)
 
-        raw_data = remove_empty_values(request.data)
+        raw_data = remove_empty_values(request.data.copy())
+        raw_data.pop("quoted_total_pence", None)
         data = prepare_trip_data(data=raw_data, locale=locale)
 
         car_type_id = data.get('car_type')
@@ -154,6 +170,12 @@ class InitiatePaymentView(EMADBaseView):
         )
         if amount_in_cents <= 0:
             raise ValidationError({'amount': _('Payment amount is invalid or zero')})
+
+        if not quoted_total_matches(request.data, amount_in_cents):
+            return Response(
+                {"success": False, "code": "quote_changed"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         trip_data_for_storage = data.copy()
         trip_data_for_storage['distance_miles'] = distance_miles
@@ -242,7 +264,7 @@ class InitiatePaymentView(EMADBaseView):
             "client_secret": payment_intent.client_secret,
             "payment_intent_id": payment_intent.id,
             "pending_payment_id": pending_payment.id,
-            "price_breakdown": price_breakdown,
+            "price_breakdown": passenger_payment_summary(price_breakdown),
         }, status=status.HTTP_200_OK)
 
 
@@ -305,7 +327,8 @@ class InitiateGuestPaymentView(EMADBaseView):
 
         guest_contact = self._validate_guest_contact(request)
 
-        raw_data = remove_empty_values(request.data)
+        raw_data = remove_empty_values(request.data.copy())
+        raw_data.pop("quoted_total_pence", None)
         data = prepare_trip_data(data=raw_data, locale=locale)
 
         car_type_id = data.get('car_type')
@@ -351,6 +374,12 @@ class InitiateGuestPaymentView(EMADBaseView):
         )
         if amount_in_cents <= 0:
             raise ValidationError({'amount': _('Payment amount is invalid or zero')})
+
+        if not quoted_total_matches(request.data, amount_in_cents):
+            return Response(
+                {"success": False, "code": "quote_changed"},
+                status=status.HTTP_409_CONFLICT,
+            )
 
         trip_data_for_storage = data.copy()
         trip_data_for_storage['distance_miles'] = distance_miles
@@ -432,7 +461,7 @@ class InitiateGuestPaymentView(EMADBaseView):
             "client_secret": payment_intent.client_secret,
             "payment_intent_id": payment_intent.id,
             "pending_payment_id": pending_payment.id,
-            "price_breakdown": price_breakdown,
+            "price_breakdown": passenger_payment_summary(price_breakdown),
         }, status=status.HTTP_200_OK)
 
 
