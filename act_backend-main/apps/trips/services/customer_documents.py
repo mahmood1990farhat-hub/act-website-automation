@@ -60,7 +60,6 @@ def arabic_document_context(trip, kind, refund_message="", driver=None, download
         ("نقطة الاستلام", location("pickup")), ("الوجهة", location("dropoff")),
         ("تاريخ الرحلة", trip.trip_date.strftime("%d/%m/%Y")),
         ("وقت الاستلام", trip.trip_time.strftime("%H:%M")),
-        ("قيمة الحجز", f"GBP {trip.cost:.2f}"),
         ("البالغون", counts["adults"]), ("الأطفال", counts["children"]),
         ("الرضع", counts["infants"]), ("إجمالي الركاب", counts["total"]),
         ("نوع الرحلة الجوية", value(flight["type"])),
@@ -78,13 +77,13 @@ def arabic_document_context(trip, kind, refund_message="", driver=None, download
     ]
     if kind in ("booking", "cancellation"):
         rows += [
-            ("أجرة الرحلة", f'GBP {getattr(trip, "base_trip_cost", None) or trip.cost:.2f}'),
-            ("الزيادة التجارية ورسوم المطار", f'GBP {(getattr(trip, "regular_vat", None) or 0) + (getattr(trip, "airport_vat", None) or 0):.2f}'),
             ("الإجمالي", f"GBP {trip.cost:.2f}"),
             ("وسيلة الدفع", "الدفع بالبطاقة"),
         ]
         if getattr(trip, "card_brand", None):
             rows.append(("البطاقة", f'{trip.card_brand} ****{getattr(trip, "last4", "") or ""}'))
+    else:
+        rows.append(("قيمة الحجز", f"GBP {trip.cost:.2f}"))
     driver = driver or {}
     for key, label in (("name", "اسم السائق"), ("licence_number", "رقم رخصة سائق النقل الخاص من TfL"),
                        ("phone", "هاتف السائق"), ("company", "الشركة"), ("vehicle", "المركبة"),

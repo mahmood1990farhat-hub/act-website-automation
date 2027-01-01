@@ -1,3 +1,4 @@
+import { fareSummary } from "@/lib/passenger-fare";
 import { runtimeText } from "@/lib/customer-runtime";
 import { customerText } from "@/lib/customer-text";
 import { passengerCapacityLabel, vehicleExample } from "@/lib/vehicle-presentation";
@@ -34,6 +35,7 @@ type typeProps = {
   locale: Locale;
   Choose_car: Choose_car;
   rideOptions: calculatTripCost | null;
+  passengerCount: number;
   tripDate: string;
   largeSuitcaseLabel: string;
   smallSuitcaseLabel: string;
@@ -47,6 +49,7 @@ export default function ModernChooseCar({
   locale,
   Choose_car,
   rideOptions,
+  passengerCount,
   tripDate,
   largeSuitcaseLabel,
   smallSuitcaseLabel,
@@ -128,7 +131,8 @@ export default function ModernChooseCar({
 
       <div role="radiogroup" className="grid grid-cols-1 xl:grid-cols-2 gap-5">
         {rideOptions?.car_type?.map((car, index) => {
-          const isDisabled = disabledCarIndices.includes(index);
+          const fare = fareSummary(car.total_cost, car.airport_access_fee ?? car.airport_vat, passengerCount);
+          const isDisabled = disabledCarIndices.includes(index) || !fare;
           const isSelected = selectedCar?.id === car.id && !isDisabled;
           const example = vehicleExample(locale, car.code);
           const showcaseImage = car.code === "first_class"
@@ -203,7 +207,7 @@ export default function ModernChooseCar({
               </div>
 
               <CardContent className="p-5 sm:p-6">
-                <div className="flex items-start justify-between gap-4">
+                <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0">
                     <h3 className={`text-2xl font-bold transition-colors ${
                       isSelected ? "text-[#ffd100]" : "text-white group-hover:text-[#ffd100]"
@@ -219,11 +223,18 @@ export default function ModernChooseCar({
                       {runtimeText(locale, "oneWayTotal")}
                     </p>
                     <p className="mt-1 text-2xl font-bold text-white">
-                      {formatPrice(car.total_cost)}
+                      {fare ? formatPrice(fare.total / 100) : "—"}
                     </p>
                   </div>
                 </div>
 
+                {!isDisabled && fare && (
+                  <div className="mt-2 text-sm text-white/80">
+                    <p>{runtimeText(locale, "vehicleTotal")}</p>
+                    {fare.includedAirport && <p>{runtimeText(locale, "includedAirport")} <bdi>{formatPrice(fare.includedAirport / 100)}</bdi></p>}
+                    {fare.share && passengerCount <= car.max_passengers_count && <p>{runtimeText(locale, "approxPerson")} <bdi>{formatPrice(fare.share / 100)}</bdi></p>}
+                  </div>
+                )}
                 <div className="mt-5 flex flex-wrap gap-2">
                   <Badge variant="outline" className="gap-1.5 border-white/15 bg-white/5 px-3 py-1.5 text-white/80">
                     <Users className="h-4 w-4" />

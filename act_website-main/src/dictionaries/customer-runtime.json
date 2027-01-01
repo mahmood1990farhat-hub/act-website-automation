@@ -1,5 +1,10 @@
 {
   "en": {
+    "vehicleTotal": "Price for the whole vehicle",
+    "includedAirport": "Includes airport access fee of",
+    "approxPerson": "Approx. per person",
+    "quoteChanged": "We couldn’t confirm this fare. Get a new quote before paying.",
+    "newQuote": "Get a new quote",
     "routeMapLabel": "Journey map",
     "selectRouteLocations": "Select a pickup and drop-off to see your route.",
     "previewRouteUnavailable": "The road route is unavailable. You can still request a price.",
@@ -72,6 +77,11 @@
     "bookingFinalisingDelayed": "Your payment was successful, but booking confirmation is taking longer than expected. Please don’t pay again; ACT will continue processing the paid booking and send confirmation when it is ready."
   },
   "ar": {
+    "vehicleTotal": "السعر للمركبة بالكامل",
+    "includedAirport": "يشمل رسوم دخول المطار وقدرها",
+    "approxPerson": "المبلغ التقريبي للفرد",
+    "quoteChanged": "تعذّر تأكيد الأجرة. احصل على سعر جديد قبل الدفع.",
+    "newQuote": "احصل على سعر جديد",
     "routeMapLabel": "خريطة الرحلة",
     "selectRouteLocations": "اختر موقع الاستلام ووجهة الوصول لعرض المسار.",
     "previewRouteUnavailable": "تعذّر عرض مسار القيادة. لا يزال بإمكانك طلب السعر.",
@@ -144,6 +154,11 @@
     "bookingFinalisingDelayed": "تم الدفع بنجاح، لكن تأكيد الحجز يستغرق وقتًا أطول من المتوقع. يرجى عدم الدفع مرة أخرى؛ ستواصل ACT معالجة الحجز المدفوع وإرسال التأكيد عند اكتماله."
   },
   "fr": {
+    "vehicleTotal": "Prix pour le véhicule entier",
+    "includedAirport": "Frais d’accès à l’aéroport inclus",
+    "approxPerson": "Environ par personne",
+    "quoteChanged": "Tarif non confirmé. Demandez un nouveau devis avant de payer.",
+    "newQuote": "Nouveau devis",
     "routeMapLabel": "Carte du trajet",
     "selectRouteLocations": "Sélectionnez le lieu de départ et la destination pour voir votre itinéraire.",
     "previewRouteUnavailable": "L’itinéraire routier est indisponible. Vous pouvez toujours demander un tarif.",
@@ -216,6 +231,11 @@
     "bookingFinalisingDelayed": "Votre paiement a réussi, mais la confirmation de la réservation prend plus de temps que prévu. Ne payez pas à nouveau ; ACT poursuivra le traitement de la réservation payée et enverra la confirmation lorsqu’elle sera prête."
   },
   "de": {
+    "vehicleTotal": "Preis für das gesamte Fahrzeug",
+    "includedAirport": "Enthaltene Flughafengebühr",
+    "approxPerson": "Ca. pro Person",
+    "quoteChanged": "Preis nicht bestätigt. Bitte vor der Zahlung ein neues Angebot anfordern.",
+    "newQuote": "Neues Angebot",
     "routeMapLabel": "Streckenkarte",
     "selectRouteLocations": "Wählen Sie Abholort und Ziel aus, um Ihre Route zu sehen.",
     "previewRouteUnavailable": "Die Fahrstrecke ist nicht verfügbar. Sie können weiterhin einen Preis anfordern.",
@@ -288,6 +308,11 @@
     "bookingFinalisingDelayed": "Ihre Zahlung war erfolgreich, aber die Buchungsbestätigung dauert länger als erwartet. Bitte zahlen Sie nicht erneut; ACT verarbeitet die bezahlte Buchung weiter und sendet die Bestätigung, sobald sie bereit ist."
   },
   "es": {
+    "vehicleTotal": "Precio por vehículo completo",
+    "includedAirport": "Tasa de acceso al aeropuerto incluida",
+    "approxPerson": "Aprox. por persona",
+    "quoteChanged": "No se pudo confirmar el precio. Solicita otro presupuesto antes de pagar.",
+    "newQuote": "Nuevo presupuesto",
     "routeMapLabel": "Mapa del trayecto",
     "selectRouteLocations": "Selecciona el punto de recogida y el destino para ver la ruta.",
     "previewRouteUnavailable": "No se puede mostrar la ruta por carretera. Puedes solicitar el precio igualmente.",
@@ -360,6 +385,11 @@
     "bookingFinalisingDelayed": "El pago se realizó correctamente, pero la confirmación de la reserva está tardando más de lo previsto. No vuelva a pagar; ACT seguirá procesando la reserva pagada y enviará la confirmación cuando esté lista."
   },
   "tr": {
+    "vehicleTotal": "Araç başına toplam fiyat",
+    "includedAirport": "Dahil olan havalimanı giriş ücreti",
+    "approxPerson": "Kişi başı yaklaşık",
+    "quoteChanged": "Ücret doğrulanamadı. Ödemeden önce yeni fiyat alın.",
+    "newQuote": "Yeni fiyat al",
     "routeMapLabel": "Yolculuk haritası",
     "selectRouteLocations": "Rotanızı görmek için alış ve varış noktalarını seçin.",
     "previewRouteUnavailable": "Sürüş rotası gösterilemiyor. Yine de fiyat alabilirsiniz.",
@@ -432,6 +462,11 @@
     "bookingFinalisingDelayed": "Ödemeniz başarılı oldu ancak rezervasyon onayı beklenenden uzun sürüyor. Lütfen tekrar ödeme yapmayın; ACT ücretli rezervasyonu işlemeye devam edecek ve hazır olduğunda onayı gönderecektir."
   },
   "zh-CN": {
+    "vehicleTotal": "整车价格",
+    "includedAirport": "已含机场通行费",
+    "approxPerson": "人均约",
+    "quoteChanged": "无法确认车费，请在付款前重新获取报价。",
+    "newQuote": "重新获取报价",
     "routeMapLabel": "行程地图",
     "selectRouteLocations": "请选择上车点和下车点以查看路线。",
     "previewRouteUnavailable": "暂时无法显示行车路线。您仍可查询价格。",

@@ -49,7 +49,7 @@ def sample(language="ar"):
 def email_functions(captured):
     # Execute real production function bodies with only external side effects substituted.
     source = ast.parse((BASE / "utils/common/email.py").read_text())
-    names = {"_send_localized_customer_email", "send_passenger_registration_confirmation", "send_password_reset_otp", "_format_booking_details_text", "_booking_reference",
+    names = {"_booking_confirmation_download_url", "_send_localized_customer_email", "send_passenger_registration_confirmation", "send_password_reset_otp", "_format_booking_details_text", "_booking_reference",
              "_dial_code_only", "_format_passenger_phone", "send_passenger_confirmation",
              "send_passenger_trip_cancellation_to_passenger", "send_trip_accepted_to_passenger",
              "send_driver_cancellation_to_passenger", "send_trip_reassigned_to_passenger"}
@@ -80,19 +80,23 @@ class CustomerLanguageTests(unittest.TestCase):
         captured = []; env = email_functions(captured)
         for locale in ("en", "ar", *DOCUMENT_LOCALES):
             trip = sample(locale)
+            trip.booking_confirmation_token = "synthetic-test-token"
             trip.booking_confirmation_pdf = NS(url=f"/media/{locale}/booking.pdf")
             trip.cancellation_confirmation_pdf = NS(url=f"/media/{locale}/cancellation.pdf")
+            booking = f"/api/trips/booking-confirmation/{trip.booking_confirmation_token}/"
+            cancellation = trip.cancellation_confirmation_pdf.url
             for function, expected, wrong in (
-                ("send_passenger_confirmation", "booking.pdf", "cancellation.pdf"),
-                ("send_passenger_trip_cancellation_to_passenger", "cancellation.pdf", "booking.pdf"),
+                ("send_passenger_confirmation", booking, cancellation),
+                ("send_passenger_trip_cancellation_to_passenger", cancellation, booking),
             ):
                 before = len(captured)
                 with override("tr" if locale != "tr" else "ar"):
                     env[function](trip.passenger.user, trip)
                 self.assertEqual(len(captured), before + 1)
                 html = captured[-1][1]["html_message"]
-                self.assertIn(f"/media/{locale}/{expected}", html)
-                self.assertNotIn(f"/media/{locale}/{wrong}", html)
+                self.assertIn(expected, html)
+                self.assertNotIn(wrong, html)
+                self.assertNotIn(trip.booking_confirmation_pdf.url, html)
 
     def test_internal_notifications_are_always_english(self):
         from datetime import datetime, timezone
@@ -200,7 +204,7 @@ class CustomerLanguageTests(unittest.TestCase):
             self.assertEqual(set(document_catalog(locale)), keys)
             self.assertTrue(all(isinstance(value, str) and value.strip() for value in document_catalog(locale).values()))
 
-    def test_airport_fee_is_not_presented_as_percentage_uplift(self):
+    def test_customer_document_shows_only_final_fare(self):
         from apps.trips.services.localized_documents import localized_document_context
         trip = sample("fr")
         trip.airport_vat = Decimal("10")
@@ -209,9 +213,8 @@ class CustomerLanguageTests(unittest.TestCase):
         context = localized_document_context(trip, "booking")
         rows = dict(context["rows"])
         labels = document_catalog("fr")
-        self.assertEqual(rows[labels["uplift"]], "GBP 20.00")
-        self.assertEqual(rows[labels["airport_fee"]], "GBP 10.00")
-        self.assertEqual(rows[labels["minimum_adjustment"]], "GBP 5.00")
+        for field in ("fare", "uplift", "minimum_adjustment", "airport_fee"):
+            self.assertNotIn(labels[field], rows)
         self.assertEqual(rows[labels["total"]], "GBP 135.00")
 
     def test_english_driver_registration(self):
